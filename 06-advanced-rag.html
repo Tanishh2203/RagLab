@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>06 · Advanced RAG — RAG Learning Lab</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;1,9..144,400;1,9..144,500&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<nav class="topnav">
+  <div class="topnav-inner">
+    <a href="index.html" class="brand">rag<span class="brand-dot">.</span>lab</a>
+    <div class="nav-links">
+      <a href="index.html" class="nav-link">Overview</a>
+      <a href="01-indexing.html" class="nav-link">Indexing</a>
+      <a href="02-chunking.html" class="nav-link">Chunking</a>
+      <a href="03-embedding.html" class="nav-link">Embedding</a>
+      <a href="04-vector-databases.html" class="nav-link">Vector DBs</a>
+      <a href="05-querying.html" class="nav-link">Querying</a>
+      <a href="06-advanced-rag.html" class="nav-link active">Advanced</a>
+      <a href="07-evaluation.html" class="nav-link">Evaluation</a>
+    </div>
+  </div>
+</nav>
+
+<div class="container-narrow">
+  <div class="section-eyebrow">Beyond the basics</div>
+  <h1>Advanced RAG <span class="italic">patterns</span></h1>
+  <p class="hero-lead" style="font-size:18px;margin-top:8px;">The five-stage pipeline works. These patterns are what engineers add when it stops working well enough — poor recall, hallucinations despite good retrieval, queries that need multiple hops to answer.</p>
+
+  <div class="toc">
+    <div class="toc-title">Patterns covered</div>
+    <ul>
+      <li><a href="#hyde">HyDE — Hypothetical Document Embeddings</a></li>
+      <li><a href="#multiquery">Multi-query retrieval</a></li>
+      <li><a href="#contextual">Contextual retrieval (Anthropic)</a></li>
+      <li><a href="#parentchild">Parent-child / hierarchical retrieval</a></li>
+      <li><a href="#selfquery">Self-querying retrieval</a></li>
+      <li><a href="#stepback">Step-back prompting</a></li>
+      <li><a href="#fusion">RAG Fusion</a></li>
+      <li><a href="#agentic">Agentic RAG</a></li>
+      <li><a href="#graph">GraphRAG</a></li>
+      <li><a href="#project">What to build first</a></li>
+    </ul>
+  </div>
+
+  <h2 id="hyde">HyDE — Hypothetical Document Embeddings</h2>
+  <p>Problem: there's a mismatch between a short query and long document chunks. "What causes inflation?" has a very different embedding than a 500-word economics paragraph that answers it — even though it should match.</p>
+  <p>HyDE fix: use an LLM to <em>generate a hypothetical answer</em> to the query. Embed the hypothetical answer (which looks like a document) and search with that embedding instead.</p>
+
+  <div class="viz-frame">
+    <svg viewBox="0 0 680 200" style="width:100%;height:auto;" xmlns="http://www.w3.org/2000/svg">
+      <defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#8A8680"/></marker></defs>
+      <text x="20" y="20" font-family="'Geist Mono',monospace" font-size="10" fill="#8A8680" letter-spacing="1">NAIVE</text>
+      <rect x="20" y="30" width="110" height="40" rx="5" fill="#EBE5F7" stroke="#6B4FA8" stroke-width="0.8"/>
+      <text x="75" y="53" text-anchor="middle" font-family="Geist,sans-serif" font-size="11" fill="#3D2D6B">short query</text>
+      <line x1="130" y1="50" x2="155" y2="50" stroke="#8A8680" stroke-width="1.2" marker-end="url(#ah)"/>
+      <rect x="157" y="30" width="90" height="40" rx="5" fill="#FCEEE9" stroke="#C84B31" stroke-width="0.8"/>
+      <text x="202" y="53" text-anchor="middle" font-family="Geist,sans-serif" font-size="11" fill="#8A2F1C">embed</text>
+      <line x1="247" y1="50" x2="272" y2="50" stroke="#8A8680" stroke-width="1.2" marker-end="url(#ah)"/>
+      <rect x="274" y="30" width="110" height="40" rx="5" fill="#F7E5E5" stroke="#B83A3A" stroke-width="0.8"/>
+      <text x="329" y="46" text-anchor="middle" font-family="Geist,sans-serif" font-size="11" fill="#8A1A1A">query space</text>
+      <text x="329" y="60" text-anchor="middle" font-family="Geist,sans-serif" font-size="10" fill="#B83A3A">≠ doc space</text>
+
+      <text x="20" y="110" font-family="'Geist Mono',monospace" font-size="10" fill="#8A8680" letter-spacing="1">HYDE</text>
+      <rect x="20" y="120" width="110" height="40" rx="5" fill="#EBE5F7" stroke="#6B4FA8" stroke-width="0.8"/>
+      <text x="75" y="143" text-anchor="middle" font-family="Geist,sans-serif" font-size="11" fill="#3D2D6B">short query</text>
+      <line x1="130" y1="140" x2="155" y2="140" stroke="#8A8680" stroke-width="1.2" marker-end="url(#ah)"/>
+      <rect x="157" y="120" width="120" height="40" rx="5" fill="#F7EDD4" stroke="#B8862F" stroke-width="0.8"/>
+      <text x="217" y="136" text-anchor="middle" font-family="Geist,sans-serif" font-size="11" fill="#633806">LLM → hypothetical</text>
+      <text x="217" y="152" text-anchor="middle" font-family="Geist,sans-serif" font-size="10" fill="#854F0B">answer (~doc form)</text>
+      <line x1="277" y1="140" x2="302" y2="140" stroke="#8A8680" stroke-width="1.2" marker-end="url(#ah)"/>
+      <rect x="304" y="120" width="90" height="40" rx="5" fill="#FCEEE9" stroke="#C84B31" stroke-width="0.8"/>
+      <text x="349" y="143" text-anchor="middle" font-family="Geist,sans-serif" font-size="11" fill="#8A2F1C">embed</text>
+      <line x1="394" y1="140" x2="419" y2="140" stroke="#8A8680" stroke-width="1.2" marker-end="url(#ah)"/>
+      <rect x="421" y="120" width="120" height="40" rx="5" fill="#E8F0E0" stroke="#4A6B3A" stroke-width="0.8"/>
+      <text x="481" y="136" text-anchor="middle" font-family="Geist,sans-serif" font-size="11" fill="#2E4818">doc-like space</text>
+      <text x="481" y="152" text-anchor="middle" font-family="Geist,sans-serif" font-size="10" fill="#3B6D11">better match</text>
+    </svg>
+  </div>
+
+  <pre><span class="hl-com"># HyDE implementation</span>
+<span class="hl-key">def</span> <span class="hl-fn">hyde_retrieve</span>(query, llm, embedder, vector_db):
+    <span class="hl-com"># Generate hypothetical answer</span>
+    hyp = llm.generate(<span class="hl-str">f"Write a short paragraph answering: {query}"</span>)
+    <span class="hl-com"># Embed the hypothetical, not the query</span>
+    hyp_vec = embedder.encode(hyp)
+    <span class="hl-key">return</span> vector_db.search(hyp_vec, k=<span class="hl-num">5</span>)</pre>
+
+  <div class="proscons">
+    <div class="pros"><h4>Pros</h4><ul><li>Significantly better recall on vague or short queries</li><li>Bridges the query-document embedding gap</li><li>Works well for factual Q&A</li></ul></div>
+    <div class="cons"><h4>Cons</h4><ul><li>One extra LLM call per query (latency + cost)</li><li>Hypothetical may hallucinate off-topic content</li><li>Only works when LLM has some prior knowledge</li></ul></div>
+  </div>
+
+  <h2 id="multiquery">Multi-query retrieval</h2>
+  <p>Different phrasings of the same question retrieve different chunks. Multi-query uses an LLM to rewrite the query 3–5 ways, retrieves for each, then takes the union (with deduplication). More coverage, same answer.</p>
+
+  <pre><span class="hl-com"># Generate query variants</span>
+variants = llm.generate(<span class="hl-str">f"""Generate 4 different phrasings of:
+'{query}'
+Return as JSON array."""</span>)
+<span class="hl-com"># Retrieve for each</span>
+all_results = []
+<span class="hl-key">for</span> q <span class="hl-key">in</span> variants:
+    all_results.extend(vector_db.search(embed(q), k=<span class="hl-num">3</span>))
+<span class="hl-com"># Deduplicate by chunk ID</span>
+seen, unique = <span class="hl-fn">set</span>(), []
+<span class="hl-key">for</span> r <span class="hl-key">in</span> all_results:
+    <span class="hl-key">if</span> r.id <span class="hl-key">not in</span> seen:
+        unique.append(r); seen.add(r.id)</pre>
+
+  <div class="callout callout-info"><strong>LangChain:</strong> <code>MultiQueryRetriever</code> wraps any retriever and does this automatically — generates queries, retrieves, deduplicates, returns merged list.</div>
+
+  <h2 id="contextual">Contextual retrieval (Anthropic)</h2>
+  <p>When you chunk a document, each chunk loses its surrounding context. "The study found it increased performance by 18%" — increased what? Found by who?</p>
+  <p>Contextual retrieval prepends a short context sentence to each chunk at indexing time using an LLM. The context explains what the chunk is about given the full document. Retrieval accuracy improves because each chunk is now self-contained.</p>
+
+  <pre><span class="hl-com"># At index time, for each chunk:</span>
+CONTEXT_PROMPT = <span class="hl-str">"""
+Here is the full document:
+{full_doc}
+
+Here is a chunk:
+{chunk}
+
+Write a 1-2 sentence context explaining what this chunk is about,
+for someone who hasn't read the full document.
+"""</span>
+
+context = llm.generate(CONTEXT_PROMPT.format(full_doc=doc, chunk=chunk),
+                        use_cache=<span class="hl-key">True</span>)  <span class="hl-com"># prompt cache saves ~90% cost</span>
+indexed_chunk = context + <span class="hl-str">"\n\n"</span> + chunk</pre>
+
+  <div class="callout"><strong>Anthropic's result:</strong> Contextual retrieval reduces top-20 retrieval failures by 49%. With BM25 hybrid and reranking added, the improvement is 67%. The cost with prompt caching is low enough to be practical at scale.</div>
+
+  <h2 id="parentchild">Parent-child / hierarchical retrieval</h2>
+  <p>Embed small chunks (for precision), but retrieve their parent chunks (for context). The small chunk finds the right section; the large parent chunk gives the LLM enough surrounding text to answer fully.</p>
+
+  <div class="viz-frame">
+    <svg viewBox="0 0 680 180" style="width:100%;height:auto;" xmlns="http://www.w3.org/2000/svg">
+      <text x="20" y="20" font-family="'Geist Mono',monospace" font-size="10" fill="#8A8680" letter-spacing="1">STORED AS EMBEDDINGS (small, precise)</text>
+      <rect x="20" y="30" width="140" height="34" rx="5" fill="#FCEEE9" stroke="#C84B31" stroke-width="0.8"/>
+      <text x="90" y="50" text-anchor="middle" font-family="Geist,sans-serif" font-size="11" fill="#8A2F1C">child chunk 1 (150 chars)</text>
+      <rect x="175" y="30" width="140" height="34" rx="5" fill="#FCEEE9" stroke="#C84B31" stroke-width="0.8"/>
+      <text x="245" y="50" text-anchor="middle" font-family="Geist,sans-serif" font-size="11" fill="#8A2F1C">child chunk 2 (150 chars)</text>
+      <rect x="330" y="30" width="140" height="34" rx="5" fill="#DEF1F1" stroke="#2C7A7A" stroke-width="0.8"/>
+      <text x="400" y="50" text-anchor="middle" font-family="Geist,sans-serif" font-size="11" fill="#1A4A4A">child chunk 3 (150 chars)</text>
+      <rect x="485" y="30" width="140" height="34" rx="5" fill="#DEF1F1" stroke="#2C7A7A" stroke-width="0.8"/>
+      <text x="555" y="50" text-anchor="middle" font-family="Geist,sans-serif" font-size="11" fill="#1A4A4A">child chunk 4 (150 chars)</text>
+      <defs><marker id="au" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#8A8680"/></marker></defs>
+      <line x1="160" y1="100" x2="160" y2="115" stroke="#8A8680" stroke-width="1" marker-end="url(#au)"/>
+      <line x1="510" y1="100" x2="510" y2="115" stroke="#8A8680" stroke-width="1" marker-end="url(#au)"/>
+      <text x="20" y="106" font-family="'Geist Mono',monospace" font-size="10" fill="#8A8680" letter-spacing="1">RETRIEVED FROM DOCSTORE (large, context-rich)</text>
+      <rect x="20" y="116" width="295" height="40" rx="5" fill="#F7EDD4" stroke="#B8862F" stroke-width="1.2"/>
+      <text x="167" y="138" text-anchor="middle" font-family="Geist,sans-serif" font-size="12" fill="#633806">parent chunk A  (600 chars — much richer context)</text>
+      <rect x="325" y="116" width="310" height="40" rx="5" fill="#F7EDD4" stroke="#B8862F" stroke-width="1.2"/>
+      <text x="480" y="138" text-anchor="middle" font-family="Geist,sans-serif" font-size="12" fill="#633806">parent chunk B  (600 chars — much richer context)</text>
+    </svg>
+    <div class="viz-caption">Query matches child; LLM sees parent. Precise retrieval, rich context.</div>
+  </div>
+
+  <pre><span class="hl-key">from</span> langchain.retrievers <span class="hl-key">import</span> ParentDocumentRetriever
+<span class="hl-key">from</span> langchain.storage <span class="hl-key">import</span> InMemoryStore
+<span class="hl-key">from</span> langchain_text_splitters <span class="hl-key">import</span> RecursiveCharacterTextSplitter
+
+<span class="hl-com"># Parent: large; child: small</span>
+parent_splitter = RecursiveCharacterTextSplitter(chunk_size=<span class="hl-num">2000</span>)
+child_splitter = RecursiveCharacterTextSplitter(chunk_size=<span class="hl-num">400</span>)
+
+retriever = ParentDocumentRetriever(
+    vectorstore=vector_store,
+    docstore=InMemoryStore(),
+    child_splitter=child_splitter,
+    parent_splitter=parent_splitter,
+)</pre>
+
+  <h2 id="selfquery">Self-querying retrieval</h2>
+  <p>Let the LLM parse the query into structured filters + a semantic query. "Find documents about machine learning from 2024 written by researchers at MIT" becomes: <code>where={"year":2024, "affiliation":"MIT"}</code> + semantic query "machine learning".</p>
+  <p>Powerful when your metadata is structured. Requires designing a metadata schema and prompting the LLM to extract filters.</p>
+
+  <h2 id="stepback">Step-back prompting</h2>
+  <p>For detailed or specific queries, first ask a higher-level general version, retrieve for that, then retrieve for the original. Combine both context windows when prompting the LLM. Improves on highly specific queries where the precise chunk doesn't exist but a broader one does.</p>
+
+  <pre><span class="hl-com"># "What did Einstein think about quantum entanglement?"</span>
+step_back = llm.generate(<span class="hl-str">f"What is the general topic of: '{query}'"</span>)
+<span class="hl-com"># Returns: "Einstein's views on quantum mechanics"</span>
+high_level_docs = retrieve(step_back)
+specific_docs = retrieve(query)
+context = high_level_docs + specific_docs</pre>
+
+  <h2 id="fusion">RAG Fusion</h2>
+  <p>Combines multi-query with RRF in a specific way: generate N query variants, retrieve for each, fuse with RRF. Works reliably better than single-query retrieval in production with only one extra LLM call.</p>
+
+  <h2 id="agentic">Agentic RAG</h2>
+  <p>Instead of a fixed pipeline (embed query → search → prompt LLM), give the LLM the ability to call search as a tool and decide when and how many times to search. The LLM can:</p>
+  <ul>
+    <li>Search multiple times to gather different pieces of evidence</li>
+    <li>Decide a query needs clarification before searching</li>
+    <li>Recognize when retrieval came up empty and say so</li>
+    <li>Search across multiple knowledge bases with different queries</li>
+  </ul>
+
+  <pre><span class="hl-com"># Using Anthropic's tool use for agentic RAG</span>
+tools = [{
+    <span class="hl-str">"name"</span>: <span class="hl-str">"search_knowledge_base"</span>,
+    <span class="hl-str">"description"</span>: <span class="hl-str">"Search internal docs for relevant information"</span>,
+    <span class="hl-str">"input_schema"</span>: {<span class="hl-str">"type"</span>:<span class="hl-str">"object"</span>, <span class="hl-str">"properties"</span>:{
+        <span class="hl-str">"query"</span>:{<span class="hl-str">"type"</span>:<span class="hl-str">"string"</span>}
+    }}
+}]
+response = anthropic.messages.create(
+    model=<span class="hl-str">"claude-opus-4-6"</span>,
+    tools=tools,
+    messages=[{<span class="hl-str">"role"</span>:<span class="hl-str">"user"</span>, <span class="hl-str">"content"</span>: user_question}]
+)
+<span class="hl-com"># Handle tool_use blocks, call your retrieval, continue conversation</span></pre>
+
+  <h2 id="graph">GraphRAG</h2>
+  <p>Standard RAG loses relationships between entities. GraphRAG builds a knowledge graph from your documents (entity extraction, relationship extraction), then traverses the graph at query time to find connected facts. Excels at multi-hop questions ("Who works at the company that acquired X, and what did they publish?").</p>
+  <p>Expensive to build, powerful for relationship-heavy domains. Microsoft's GraphRAG and LlamaIndex's PropertyGraph are the main implementations.</p>
+
+  <h2 id="project">What to actually build first</h2>
+  <div class="callout callout-warn"><strong>Don't implement all of this at once.</strong> Start with the basics and add complexity only when you can measure the improvement. Here's a sensible progression:</div>
+
+  <h3>Week 1 — Basic RAG</h3>
+  <ul>
+    <li>ChromaDB + all-MiniLM-L6-v2 + simple chunking</li>
+    <li>Build an eval set of 20 query/answer pairs</li>
+    <li>Measure baseline recall@5</li>
+  </ul>
+
+  <h3>Week 2 — Improve retrieval</h3>
+  <ul>
+    <li>Add hybrid search (BM25 + semantic)</li>
+    <li>Add cross-encoder reranking</li>
+    <li>Measure again — did it help?</li>
+  </ul>
+
+  <h3>Week 3 — Improve chunking</h3>
+  <ul>
+    <li>Switch to recursive character splitter if you aren't already</li>
+    <li>Try contextual retrieval on the worst-performing queries</li>
+    <li>Measure again</li>
+  </ul>
+
+  <h3>Week 4+ — Advanced patterns</h3>
+  <ul>
+    <li>HyDE for vague queries</li>
+    <li>Multi-query for recall improvement</li>
+    <li>Parent-child for context richness</li>
+    <li>Evaluate each addition individually</li>
+  </ul>
+
+  <div class="callout"><strong>The rule:</strong> Add one thing at a time. Measure before and after. If it doesn't improve your eval set, it doesn't go in production.</div>
+
+  <div class="pnnav">
+    <a href="05-querying.html"><div class="label">← Previous</div><div class="title">05 · Querying</div></a>
+    <a href="07-evaluation.html" class="next"><div class="label">Next →</div><div class="title">07 · Evaluation</div></a>
+  </div>
+</div>
+<div class="footer">rag.lab · 06 · advanced rag patterns</div>
+</body>
+</html>

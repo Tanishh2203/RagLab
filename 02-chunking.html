@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>02 · Chunking — RAG Learning Lab</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;1,9..144,400;1,9..144,500&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="topnav-inner">
+    <a href="index.html" class="brand">rag<span class="brand-dot">.</span>lab</a>
+    <div class="nav-links">
+      <a href="index.html" class="nav-link">Overview</a>
+      <a href="01-indexing.html" class="nav-link">Indexing</a>
+      <a href="02-chunking.html" class="nav-link active">Chunking</a>
+      <a href="03-embedding.html" class="nav-link">Embedding</a>
+      <a href="04-vector-databases.html" class="nav-link">Vector DBs</a>
+      <a href="05-querying.html" class="nav-link">Querying</a>
+      <a href="06-advanced-rag.html" class="nav-link">Advanced</a>
+      <a href="07-evaluation.html" class="nav-link">Evaluation</a>
+    </div>
+  </div>
+</nav>
+
+<div class="container-narrow">
+
+  <div class="section-eyebrow">Stage 02 of 05</div>
+  <h1>Chunking <span class="italic">strategies</span></h1>
+  <p class="hero-lead" style="font-size: 18px; margin-top: 8px;">
+    How you split your documents decides what your RAG can answer. There is no universal best chunk size — only a best chunk size for <em>your</em> data and <em>your</em> queries. This page makes that visible.
+  </p>
+
+  <div class="toc">
+    <div class="toc-title">Strategies covered</div>
+    <ul>
+      <li><a href="#why">Why chunking matters more than people think</a></li>
+      <li><a href="#playground">The playground — try every strategy</a></li>
+      <li><a href="#fixed">1. Fixed-size chunking</a></li>
+      <li><a href="#sentence">2. Sentence-based</a></li>
+      <li><a href="#paragraph">3. Paragraph-based</a></li>
+      <li><a href="#recursive">4. Recursive character (LangChain default)</a></li>
+      <li><a href="#sliding">5. Sliding window with overlap</a></li>
+      <li><a href="#semantic">6. Semantic chunking</a></li>
+      <li><a href="#document">7. Document-aware (markdown / HTML)</a></li>
+      <li><a href="#code">8. Code-aware (AST)</a></li>
+      <li><a href="#token">9. Token-based</a></li>
+      <li><a href="#agentic">10. Agentic / LLM-based chunking</a></li>
+      <li><a href="#picking">How to actually pick one</a></li>
+    </ul>
+  </div>
+
+  <h2 id="why">Why chunking matters more than people think</h2>
+  <p>The chunk is the <em>unit of retrieval</em>. When someone asks a question, the system finds the top-k most relevant chunks and stuffs them into the LLM's prompt. If your chunks are too big, you retrieve mostly irrelevant content with the relevant bit buried inside. If they're too small, you retrieve fragments without enough context to be useful.</p>
+
+  <div class="callout">
+    <strong>The chunking dilemma:</strong> Small chunks → precise but lack context. Large chunks → rich context but dilute retrieval signal. Every strategy below is an attempt to thread this needle differently.
+  </div>
+
+  <h2 id="playground">The playground</h2>
+  <p>Below is the same paragraph chunked ten different ways. Move the controls and watch the chunks change.</p>
+
+  <div class="panel">
+    <div class="panel-header">
+      <div class="panel-title">Interactive chunking demo</div>
+    </div>
+
+    <div style="margin-bottom: 14px;">
+      <label style="font-size: 12px; font-family: var(--mono); color: var(--ink-muted); text-transform: uppercase; letter-spacing: 0.04em;">Source text</label>
+      <textarea id="source" rows="6" style="margin-top: 6px;">Machine learning is a method of data analysis that automates analytical model building. It is a branch of artificial intelligence based on the idea that systems can learn from data, identify patterns and make decisions with minimal human intervention. Deep learning is a subset of machine learning that uses neural networks with three or more layers. These neural networks attempt to simulate the behavior of the human brain. RAG, which stands for Retrieval-Augmented Generation, combines a retrieval system with a generative model. The retrieval finds relevant documents from a knowledge base, and the generator produces an answer using those documents as context.</textarea>
+    </div>
+
+    <div class="controls">
+      <div class="control">
+        <label>Strategy</label>
+        <select id="strategy">
+          <option value="fixed">Fixed-size</option>
+          <option value="sentence">Sentence</option>
+          <option value="paragraph">Paragraph</option>
+          <option value="recursive">Recursive</option>
+          <option value="sliding">Sliding window</option>
+          <option value="semantic">Semantic (simulated)</option>
+          <option value="token">Token-based</option>
+        </select>
+      </div>
+      <div class="control">
+        <label>Chunk size</label>
+        <input type="range" id="size" min="40" max="400" value="120" step="10">
+        <span class="val" id="size-v">120</span>
+      </div>
+      <div class="control">
+        <label>Overlap</label>
+        <input type="range" id="overlap" min="0" max="100" value="0" step="5">
+        <span class="val" id="overlap-v">0</span>
+      </div>
+    </div>
+
+    <div class="chunks" id="chunks-out"></div>
+
+    <div class="metrics">
+      <div class="metric"><div class="metric-label">chunks</div><div class="metric-value" id="m-count">0</div></div>
+      <div class="metric"><div class="metric-label">avg size</div><div class="metric-value" id="m-avg">0</div></div>
+      <div class="metric"><div class="metric-label">smallest</div><div class="metric-value" id="m-min">0</div></div>
+      <div class="metric"><div class="metric-label">largest</div><div class="metric-value" id="m-max">0</div></div>
+    </div>
+
+    <div id="strat-desc" class="callout callout-info" style="margin-top: 14px;"></div>
+  </div>
+
+  <h2 id="fixed">1. Fixed-size chunking</h2>
+  <p>The simplest possible approach: split every N characters. No respect for sentences, paragraphs, or meaning. Just a sliding ruler cutting text into uniform blocks.</p>
+
+  <div class="proscons">
+    <div class="pros">
+      <h4>Pros</h4>
+      <ul>
+        <li>Trivial to implement</li>
+        <li>Predictable chunk count → predictable storage cost</li>
+        <li>Uniform sizes → consistent embedding behavior</li>
+        <li>Fast — no parsing required</li>
+      </ul>
+    </div>
+    <div class="cons">
+      <h4>Cons</h4>
+      <ul>
+        <li>Cuts sentences, words, ideas mid-flow</li>
+        <li>Loses semantic coherence completely</li>
+        <li>"The cat sat on" / "the mat" → poor retrieval</li>
+        <li>Almost never the right choice for production</li>
+      </ul>
+    </div>
+  </div>
+
+  <pre><span class="hl-key">def</span> <span class="hl-fn">fixed_chunks</span>(text, size=<span class="hl-num">500</span>):
+    <span class="hl-key">return</span> [text[i:i+size] <span class="hl-key">for</span> i <span class="hl-key">in</span> <span class="hl-fn">range</span>(<span class="hl-num">0</span>, <span class="hl-fn">len</span>(text), size)]</pre>
+
+  <p><strong>When to use:</strong> Almost never. Maybe as a baseline to measure other strategies against. Maybe for genuinely unstructured logs or sensor data.</p>
+
+  <h2 id="sentence">2. Sentence-based chunking</h2>
+  <p>Split on sentence boundaries (<code>.</code>, <code>!</code>, <code>?</code>). Each chunk is one or more complete sentences. Far more semantically meaningful than fixed-size.</p>
+
+  <div class="proscons">
+    <div class="pros">
+      <h4>Pros</h4>
+      <ul>
+        <li>Chunks are grammatically complete</li>
+        <li>Natural semantic units</li>
+        <li>Good for Q&amp;A where answers are sentence-sized</li>
+      </ul>
+    </div>
+    <div class="cons">
+      <h4>Cons</h4>
+      <ul>
+        <li>Sentences vary wildly: 3 words to 80+</li>
+        <li>Single sentences may lack context</li>
+        <li>Naive regex breaks on "Dr. Smith" or "U.S.A."</li>
+        <li>Use spaCy or NLTK for proper tokenization</li>
+      </ul>
+    </div>
+  </div>
+
+  <pre><span class="hl-key">import</span> spacy
+nlp = spacy.load(<span class="hl-str">"en_core_web_sm"</span>)
+
+<span class="hl-key">def</span> <span class="hl-fn">sentence_chunks</span>(text, sentences_per_chunk=<span class="hl-num">3</span>):
+    doc = nlp(text)
+    sents = [s.text <span class="hl-key">for</span> s <span class="hl-key">in</span> doc.sents]
+    <span class="hl-key">return</span> [<span class="hl-str">" "</span>.join(sents[i:i+sentences_per_chunk])
+            <span class="hl-key">for</span> i <span class="hl-key">in</span> <span class="hl-fn">range</span>(<span class="hl-num">0</span>, <span class="hl-fn">len</span>(sents), sentences_per_chunk)]</pre>
+
+  <h2 id="paragraph">3. Paragraph-based chunking</h2>
+  <p>Split on double newlines (or whatever delimits paragraphs in your source). Each chunk is a complete thought, usually written by the original author as a unit of meaning.</p>
+
+  <div class="proscons">
+    <div class="pros">
+      <h4>Pros</h4>
+      <ul>
+        <li>Aligns with author's intended units of meaning</li>
+        <li>Self-contained chunks (paragraphs usually are)</li>
+        <li>Great for prose, articles, documentation</li>
+      </ul>
+    </div>
+    <div class="cons">
+      <h4>Cons</h4>
+      <ul>
+        <li>Paragraph length varies enormously</li>
+        <li>Some paragraphs exceed model context window</li>
+        <li>Doesn't help with unstructured source data</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2 id="recursive">4. Recursive character splitting (LangChain default)</h2>
+  <p>The best general-purpose strategy and what most people should start with. Defines a priority list of separators and tries them in order until chunks fit the target size.</p>
+
+  <p>Default separators (most → least preferred):</p>
+  <pre>[<span class="hl-str">"\n\n"</span>, <span class="hl-str">"\n"</span>, <span class="hl-str">" "</span>, <span class="hl-str">""</span>]
+<span class="hl-com"># 1. Try splitting on paragraphs (\n\n)</span>
+<span class="hl-com"># 2. If chunks still too big, split on lines (\n)</span>
+<span class="hl-com"># 3. If still too big, split on spaces</span>
+<span class="hl-com"># 4. Last resort: split on characters</span></pre>
+
+  <div class="proscons">
+    <div class="pros">
+      <h4>Pros</h4>
+      <ul>
+        <li>Respects document structure when it can</li>
+        <li>Falls back gracefully on unstructured text</li>
+        <li>Hits target chunk size more reliably</li>
+        <li>Strong default for most use cases</li>
+      </ul>
+    </div>
+    <div class="cons">
+      <h4>Cons</h4>
+      <ul>
+        <li>Still character-counting at heart</li>
+        <li>Can produce uneven chunks when structure is irregular</li>
+        <li>Doesn't understand meaning</li>
+      </ul>
+    </div>
+  </div>
+
+  <pre><span class="hl-key">from</span> langchain_text_splitters <span class="hl-key">import</span> RecursiveCharacterTextSplitter
+
+splitter = RecursiveCharacterTextSplitter(
+    chunk_size=<span class="hl-num">500</span>,
+    chunk_overlap=<span class="hl-num">50</span>,
+    separators=[<span class="hl-str">"\n\n"</span>, <span class="hl-str">"\n"</span>, <span class="hl-str">". "</span>, <span class="hl-str">" "</span>, <span class="hl-str">""</span>],
+)
+chunks = splitter.split_text(text)</pre>
+
+  <h2 id="sliding">5. Sliding window with overlap</h2>
+  <p>Each chunk overlaps with its neighbor by N characters. The information at chunk boundaries appears in both chunks, so a query that lands on the seam still retrieves the surrounding context.</p>
+
+  <div class="viz-frame">
+    <svg viewBox="0 0 720 160" style="width: 100%; height: auto;" xmlns="http://www.w3.org/2000/svg">
+      <text x="20" y="22" font-family="'Geist Mono', monospace" font-size="11" fill="#8A8680" letter-spacing="1">NO OVERLAP</text>
+      <rect x="20" y="32" width="220" height="32" rx="3" fill="#FCEEE9" stroke="#C84B31" stroke-width="0.5"/>
+      <rect x="240" y="32" width="220" height="32" rx="3" fill="#DEF1F1" stroke="#2C7A7A" stroke-width="0.5"/>
+      <rect x="460" y="32" width="220" height="32" rx="3" fill="#F7EDD4" stroke="#B8862F" stroke-width="0.5"/>
+      <text x="130" y="52" text-anchor="middle" font-family="'Geist Mono', monospace" font-size="11" fill="#8A2F1C">chunk 1</text>
+      <text x="350" y="52" text-anchor="middle" font-family="'Geist Mono', monospace" font-size="11" fill="#1A4A4A">chunk 2</text>
+      <text x="570" y="52" text-anchor="middle" font-family="'Geist Mono', monospace" font-size="11" fill="#6B5018">chunk 3</text>
+
+      <text x="20" y="100" font-family="'Geist Mono', monospace" font-size="11" fill="#8A8680" letter-spacing="1">WITH OVERLAP (~25%)</text>
+      <rect x="20" y="110" width="220" height="32" rx="3" fill="#FCEEE9" stroke="#C84B31" stroke-width="0.5"/>
+      <rect x="180" y="118" width="220" height="32" rx="3" fill="#DEF1F1" stroke="#2C7A7A" stroke-width="0.5" opacity="0.92"/>
+      <rect x="340" y="126" width="220" height="32" rx="3" fill="#F7EDD4" stroke="#B8862F" stroke-width="0.5" opacity="0.92"/>
+      <text x="120" y="130" text-anchor="middle" font-family="'Geist Mono', monospace" font-size="11" fill="#8A2F1C">chunk 1</text>
+      <text x="290" y="138" text-anchor="middle" font-family="'Geist Mono', monospace" font-size="11" fill="#1A4A4A">chunk 2</text>
+      <text x="450" y="146" text-anchor="middle" font-family="'Geist Mono', monospace" font-size="11" fill="#6B5018">chunk 3</text>
+    </svg>
+    <div class="viz-caption">Overlap creates redundancy at chunk boundaries — boundary content lives in two chunks at once.</div>
+  </div>
+
+  <div class="proscons">
+    <div class="pros">
+      <h4>Pros</h4>
+      <ul>
+        <li>Boundary information isn't lost</li>
+        <li>Better recall on queries that span chunks</li>
+        <li>Cheap to implement (add an overlap param)</li>
+      </ul>
+    </div>
+    <div class="cons">
+      <h4>Cons</h4>
+      <ul>
+        <li>Storage cost grows — typically +25-50% chunks</li>
+        <li>Duplicate chunks in results require dedup</li>
+        <li>Pure overhead if your data has clean boundaries</li>
+      </ul>
+    </div>
+  </div>
+
+  <p><strong>Typical overlap:</strong> 10-20% of chunk size. So a 500-char chunk with 50-100 char overlap is standard.</p>
+
+  <h2 id="semantic">6. Semantic chunking</h2>
+  <p>Embed every sentence. Compare each sentence's embedding to the next one's. When the cosine similarity drops below a threshold, you've found a topic boundary — start a new chunk there.</p>
+
+  <p>The chunks come out variable in size, but each one is <em>topically coherent</em>. The cost: you have to embed every sentence at indexing time.</p>
+
+  <div class="proscons">
+    <div class="pros">
+      <h4>Pros</h4>
+      <ul>
+        <li>Chunks are semantically coherent</li>
+        <li>Topic boundaries respected automatically</li>
+        <li>Often the highest retrieval quality</li>
+      </ul>
+    </div>
+    <div class="cons">
+      <h4>Cons</h4>
+      <ul>
+        <li>Expensive at indexing (embed every sentence)</li>
+        <li>Threshold tuning is fiddly</li>
+        <li>Chunk size varies wildly</li>
+        <li>Slow on large corpora</li>
+      </ul>
+    </div>
+  </div>
+
+  <pre><span class="hl-key">from</span> langchain_experimental.text_splitter <span class="hl-key">import</span> SemanticChunker
+<span class="hl-key">from</span> langchain_openai <span class="hl-key">import</span> OpenAIEmbeddings
+
+splitter = SemanticChunker(
+    OpenAIEmbeddings(),
+    breakpoint_threshold_type=<span class="hl-str">"percentile"</span>,
+    breakpoint_threshold_amount=<span class="hl-num">95</span>,
+)
+chunks = splitter.split_text(text)</pre>
+
+  <h2 id="document">7. Document-aware chunking (Markdown, HTML)</h2>
+  <p>For structured formats, use the format's own semantics. Markdown? Split on <code>#</code> headers. HTML? Split on <code>&lt;section&gt;</code> or heading tags. Each chunk keeps its header as metadata so retrieved chunks know which section they're from.</p>
+
+  <pre><span class="hl-key">from</span> langchain_text_splitters <span class="hl-key">import</span> MarkdownHeaderTextSplitter
+
+headers = [(<span class="hl-str">"#"</span>, <span class="hl-str">"section"</span>), (<span class="hl-str">"##"</span>, <span class="hl-str">"subsection"</span>)]
+splitter = MarkdownHeaderTextSplitter(headers_to_split_on=headers)
+chunks = splitter.split_text(markdown_text)
+<span class="hl-com"># Each chunk has metadata: {"section": "...", "subsection": "..."}</span></pre>
+
+  <h2 id="code">8. Code-aware chunking (AST-based)</h2>
+  <p>Use the language's syntax tree. Each chunk is a function, class, or method — never a half-function. <code>tree-sitter</code> parses ~100 languages.</p>
+
+  <div class="proscons">
+    <div class="pros">
+      <h4>Pros</h4>
+      <ul>
+        <li>Chunks are syntactically complete code units</li>
+        <li>Retrieved code is actually runnable / readable</li>
+        <li>Function signatures preserved as context</li>
+      </ul>
+    </div>
+    <div class="cons">
+      <h4>Cons</h4>
+      <ul>
+        <li>Requires language-specific parser</li>
+        <li>Long functions may still exceed chunk size</li>
+        <li>Loses cross-function relationships</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2 id="token">9. Token-based chunking</h2>
+  <p>Like fixed-size, but counted in <em>tokens</em> (the LLM's unit) rather than characters. Critical when you're targeting a specific model's context window.</p>
+
+  <pre><span class="hl-key">import</span> tiktoken
+
+enc = tiktoken.encoding_for_model(<span class="hl-str">"gpt-4"</span>)
+
+<span class="hl-key">def</span> <span class="hl-fn">token_chunks</span>(text, max_tokens=<span class="hl-num">256</span>):
+    tokens = enc.encode(text)
+    <span class="hl-key">return</span> [enc.decode(tokens[i:i+max_tokens])
+            <span class="hl-key">for</span> i <span class="hl-key">in</span> <span class="hl-fn">range</span>(<span class="hl-num">0</span>, <span class="hl-fn">len</span>(tokens), max_tokens)]</pre>
+
+  <p>Rule of thumb: <strong>1 token ≈ 4 characters</strong> in English. Languages with non-Latin scripts use far more tokens per character.</p>
+
+  <h2 id="agentic">10. Agentic / LLM-based chunking</h2>
+  <p>The newest, most expensive approach. Send the document to an LLM and ask it to identify semantic boundaries — or even rewrite chunks to be more self-contained.</p>
+
+  <p>Anthropic's <em>contextual retrieval</em> goes further: for each chunk, generate a short context sentence explaining what the chunk is about, and prepend it. Retrieval becomes much more accurate because each chunk no longer relies on its surroundings to make sense.</p>
+
+  <pre><span class="hl-com"># Pseudocode for contextual chunking</span>
+<span class="hl-key">for</span> chunk <span class="hl-key">in</span> base_chunks:
+    context = llm.generate(
+        <span class="hl-str">f"Given this document: {full_doc}, "</span>
+        <span class="hl-str">f"explain in one sentence what this chunk is about: {chunk}"</span>
+    )
+    chunk.text = <span class="hl-str">f"{context}\n\n{chunk.text}"</span></pre>
+
+  <div class="callout">
+    <strong>Anthropic reports</strong> contextual retrieval can reduce retrieval failures by up to 49%. The cost: an extra LLM call per chunk at indexing time. With prompt caching this is cheap enough for production.
+  </div>
+
+  <h2 id="picking">How to actually pick one</h2>
+
+  <table class="comp-table">
+    <thead><tr><th>If your data is...</th><th>Use</th></tr></thead>
+    <tbody>
+      <tr><td>Mixed prose, generic docs</td><td>Recursive character (default)</td></tr>
+      <tr><td>Markdown / structured docs</td><td>Document-aware + recursive fallback</td></tr>
+      <tr><td>Source code</td><td>Code-aware (tree-sitter or LangChain Language)</td></tr>
+      <tr><td>Question-answering on facts</td><td>Sentence-based, small chunks</td></tr>
+      <tr><td>Long-form reasoning needed</td><td>Larger chunks + overlap</td></tr>
+      <tr><td>Production with budget</td><td>Semantic chunking or contextual retrieval</td></tr>
+      <tr><td>Tabular data</td><td>Row-per-chunk, converted to sentences</td></tr>
+      <tr><td>Targeting a specific LLM</td><td>Token-based with model's tokenizer</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout callout-warn">
+    <strong>Test, don't guess.</strong> Build a small evaluation set of real queries with known correct chunks. Try three strategies. Measure which retrieves the right chunks. This 1-hour experiment is worth more than any blog post on chunk sizes.
+  </div>
+
+  <h3>Typical starting parameters</h3>
+  <ul>
+    <li><strong>chunk_size:</strong> 500–800 characters (≈ 125–200 tokens)</li>
+    <li><strong>overlap:</strong> 10–20% of chunk size (50–150 chars)</li>
+    <li><strong>strategy:</strong> recursive character splitter</li>
+    <li>Then evaluate, then tune.</li>
+  </ul>
+
+  <div class="pnnav">
+    <a href="01-indexing.html">
+      <div class="label">← Previous</div>
+      <div class="title">01 · Indexing</div>
+    </a>
+    <a href="03-embedding.html" class="next">
+      <div class="label">Next →</div>
+      <div class="title">03 · Embedding</div>
+    </a>
+  </div>
+
+</div>
+
+<div class="footer">
+  rag.lab · 02 · chunking
+</div>
+
+<script>
+const stratDescs = {
+  fixed: "Cuts every N characters. Ignores sentence and word boundaries entirely. Notice how words get sliced in half.",
+  sentence: "Splits on . ! ? — each chunk is one or more complete sentences. More semantically coherent than fixed.",
+  paragraph: "Splits on double newlines. Try adding paragraph breaks to your text and watch this change.",
+  recursive: "Tries paragraph → newline → sentence → space → char in order, until chunks fit the size limit. The default for most use cases.",
+  sliding: "Like fixed, but each chunk overlaps the next by the overlap amount. Boundary words appear in two chunks.",
+  semantic: "(Simulated) — in reality embeds each sentence and splits at topic boundaries. Here we approximate it by splitting at sentence boundaries with variable sizes.",
+  token: "Counts in GPT tokens (~4 chars each). Use this when targeting a model with a specific context budget."
+};
+
+function tokenize(t, n) { return [...t.matchAll(/.{1,4}/g)].map(m=>m[0]).slice(0, Math.floor(t.length/4)); }
+
+function chunkFixed(text, size) {
+  const out = [];
+  for (let i = 0; i < text.length; i += size) out.push(text.slice(i, i + size));
+  return out;
+}
+function chunkSliding(text, size, overlap) {
+  const step = Math.max(1, size - overlap);
+  const out = [];
+  for (let i = 0; i < text.length; i += step) {
+    out.push(text.slice(i, i + size));
+    if (i + size >= text.length) break;
+  }
+  return out;
+}
+function chunkSentence(text, size) {
+  const sents = text.match(/[^.!?]+[.!?]+\s*/g) || [text];
+  const out = [];
+  let cur = "";
+  for (const s of sents) {
+    if ((cur + s).length > size && cur) { out.push(cur.trim()); cur = s; }
+    else cur += s;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+function chunkParagraph(text) {
+  return text.split(/\n\s*\n/).map(p => p.trim()).filter(Boolean);
+}
+function chunkRecursive(text, size) {
+  const seps = ["\n\n", "\n", ". ", " ", ""];
+  function split(t, sepIdx) {
+    if (t.length <= size) return [t];
+    if (sepIdx >= seps.length) return [t];
+    const sep = seps[sepIdx];
+    const parts = sep === "" ? [...t] : t.split(sep);
+    const out = [];
+    let cur = "";
+    for (const p of parts) {
+      const candidate = cur ? cur + sep + p : p;
+      if (candidate.length <= size) cur = candidate;
+      else {
+        if (cur) out.push(cur);
+        if (p.length > size) out.push(...split(p, sepIdx + 1));
+        else cur = p;
+      }
+    }
+    if (cur) out.push(cur);
+    return out;
+  }
+  return split(text, 0).map(s => s.trim()).filter(Boolean);
+}
+function chunkSemantic(text, size) {
+  const sents = text.match(/[^.!?]+[.!?]+\s*/g) || [text];
+  const out = [];
+  let cur = "";
+  let i = 0;
+  for (const s of sents) {
+    const groupTarget = size + Math.sin(i * 1.3) * size * 0.4;
+    if (cur.length + s.length > groupTarget && cur) { out.push(cur.trim()); cur = s; }
+    else cur += s;
+    i++;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+function chunkToken(text, size) {
+  const approxChars = size * 4;
+  return chunkFixed(text, approxChars);
+}
+
+function render() {
+  const src = document.getElementById('source').value;
+  const strat = document.getElementById('strategy').value;
+  const size = parseInt(document.getElementById('size').value);
+  const overlap = parseInt(document.getElementById('overlap').value);
+  document.getElementById('size-v').textContent = size;
+  document.getElementById('overlap-v').textContent = overlap;
+  document.getElementById('strat-desc').innerHTML = '<strong>' + strat.charAt(0).toUpperCase() + strat.slice(1) + ':</strong> ' + stratDescs[strat];
+
+  let chunks = [];
+  if (strat === 'fixed') chunks = chunkFixed(src, size);
+  else if (strat === 'sentence') chunks = chunkSentence(src, size);
+  else if (strat === 'paragraph') chunks = chunkParagraph(src);
+  else if (strat === 'recursive') chunks = chunkRecursive(src, size);
+  else if (strat === 'sliding') chunks = chunkSliding(src, size, overlap);
+  else if (strat === 'semantic') chunks = chunkSemantic(src, size);
+  else if (strat === 'token') chunks = chunkToken(src, Math.floor(size/4));
+
+  const out = document.getElementById('chunks-out');
+  out.innerHTML = chunks.map((c, i) =>
+    `<span class="chunk-piece chunk-c${i % 6}" title="Chunk ${i+1}: ${c.length} chars">${c.replace(/</g,'&lt;').replace(/>/g,'&gt;')}</span>`
+  ).join(' ');
+
+  const lens = chunks.map(c => c.length);
+  document.getElementById('m-count').textContent = chunks.length;
+  document.getElementById('m-avg').textContent = lens.length ? Math.round(lens.reduce((a,b)=>a+b,0)/lens.length) : 0;
+  document.getElementById('m-min').textContent = lens.length ? Math.min(...lens) : 0;
+  document.getElementById('m-max').textContent = lens.length ? Math.max(...lens) : 0;
+}
+
+['source','strategy','size','overlap'].forEach(id => {
+  document.getElementById(id).addEventListener('input', render);
+  document.getElementById(id).addEventListener('change', render);
+});
+render();
+</script>
+</body>
+</html>

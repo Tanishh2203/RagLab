@@ -1,0 +1,1331 @@
+<!-- <!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>05 · Querying — RAG Learning Lab</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;1,9..144,400;1,9..144,500&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<nav class="topnav">
+  <div class="topnav-inner">
+    <a href="index.html" class="brand">rag<span class="brand-dot">.</span>lab</a>
+    <div class="nav-links">
+      <a href="index.html" class="nav-link">Overview</a>
+      <a href="01-indexing.html" class="nav-link">Indexing</a>
+      <a href="02-chunking.html" class="nav-link">Chunking</a>
+      <a href="03-embedding.html" class="nav-link">Embedding</a>
+      <a href="04-vector-databases.html" class="nav-link">Vector DBs</a>
+      <a href="05-querying.html" class="nav-link active">Querying</a>
+      <a href="06-advanced-rag.html" class="nav-link">Advanced</a>
+      <a href="07-evaluation.html" class="nav-link">Evaluation</a>
+    </div>
+  </div>
+</nav>
+
+<div class="container-narrow">
+  <div class="section-eyebrow">Stage 05 of 05</div>
+  <h1>Search &amp; <span class="italic">retrieval</span></h1>
+  <p class="hero-lead" style="font-size:18px;margin-top:8px;">You've indexed, chunked, embedded, and stored. Now someone asks a question. How do you find the right chunks? This page covers every search strategy — and the reranking step that improves them all.</p>
+
+  <div class="toc">
+    <div class="toc-title">In this section</div>
+    <ul>
+      <li><a href="#semantic">Semantic (vector) search</a></li>
+      <li><a href="#keyword">Keyword search — BM25</a></li>
+      <li><a href="#hybrid">Hybrid search — combining both</a></li>
+      <li><a href="#playground">Live retrieval playground</a></li>
+      <li><a href="#topk">top-k, threshold, MMR</a></li>
+      <li><a href="#rerank">Reranking with cross-encoders</a></li>
+      <li><a href="#filter">Metadata filtering</a></li>
+      <li><a href="#code">Code recipes</a></li>
+    </ul>
+  </div>
+
+  <h2 id="semantic">Semantic (vector) search</h2>
+  <p>Embed the query. Find the k stored vectors closest in cosine distance. That's it. The power: synonyms, paraphrases, and related concepts match even if no words overlap.</p>
+  <pre><span class="hl-com"># Query embedding</span>
+query_vec = embed_model.encode(<span class="hl-str">"what is gradient descent?"</span>)
+<span class="hl-com"># Search</span>
+results = vector_db.query(query_vec, top_k=<span class="hl-num">5</span>)</pre>
+
+  <div class="proscons">
+    <div class="pros"><h4>Pros</h4><ul><li>Understands synonyms and paraphrases</li><li>Works across languages with multilingual models</li><li>Finds conceptually related content even with zero word overlap</li></ul></div>
+    <div class="cons"><h4>Cons</h4><ul><li>Misses exact product codes, proper nouns, IDs</li><li>Can return plausible-sounding but irrelevant results</li><li>Requires good embedding model to work well</li></ul></div>
+  </div>
+
+  <h2 id="keyword">Keyword search — BM25</h2>
+  <p>The classic. Count word overlaps between query and document, weighted by term rarity (IDF) and document length. "What is gradient descent?" would strongly match any chunk containing those exact words.</p>
+  <p>BM25 is Elasticsearch's core, powers most search engines, and is a strong baseline that's hard to beat for queries with specific terms.</p>
+
+  <div class="proscons">
+    <div class="pros"><h4>Pros</h4><ul><li>Exact matches always found</li><li>Great for product codes, names, specific terms</li><li>Interpretable — you can see which words matched</li><li>Fast, no model needed at query time</li></ul></div>
+    <div class="cons"><h4>Cons</h4><ul><li>"vehicle" doesn't match "car"</li><li>Paraphrases miss completely</li><li>Sensitive to vocabulary mismatch</li></ul></div>
+  </div>
+
+  <h2 id="hybrid">Hybrid search — the production standard</h2>
+  <p>Run both semantic and BM25 in parallel. Merge the two ranked lists using <strong>Reciprocal Rank Fusion (RRF)</strong>. RRF is simple: for each result, score = 1/(rank_in_list_A + k) + 1/(rank_in_list_B + k). This naturally up-ranks results that appear in both lists.</p>
+
+  <pre><span class="hl-key">def</span> <span class="hl-fn">rrf</span>(rankings, k=<span class="hl-num">60</span>):
+    scores = {}
+    <span class="hl-key">for</span> ranked_list <span class="hl-key">in</span> rankings:
+        <span class="hl-key">for</span> rank, doc_id <span class="hl-key">in</span> <span class="hl-fn">enumerate</span>(ranked_list):
+            scores[doc_id] = scores.get(doc_id, <span class="hl-num">0</span>) + <span class="hl-num">1</span> / (rank + k)
+    <span class="hl-key">return</span> <span class="hl-fn">sorted</span>(scores, key=scores.get, reverse=<span class="hl-key">True</span>)</pre>
+
+  <div class="callout"><strong>Why hybrid wins in practice:</strong> Semantic catches paraphrases; BM25 catches exact terms. Together they cover both failure modes. Most production RAG systems use hybrid — it's rarely worse than either alone and often meaningfully better.</div>
+
+  <h2 id="playground">Live retrieval playground</h2>
+  <p>Below is a simulated knowledge base of 12 chunks. Enter a query and see how semantic, keyword, and hybrid search rank them differently.</p>
+
+  <div class="panel">
+    <div class="panel-header"><div class="panel-title">Retrieval simulation</div></div>
+    <div style="display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap;">
+      <select id="q-select" style="flex:1;min-width:200px;">
+        <option value="ml">What is machine learning?</option>
+        <option value="rag">How does RAG work?</option>
+        <option value="embed">How do embeddings work?</option>
+        <option value="python">Python programming basics</option>
+        <option value="index">How to index documents?</option>
+      </select>
+      <select id="q-mode">
+        <option value="semantic">Semantic</option>
+        <option value="keyword">Keyword (BM25)</option>
+        <option value="hybrid">Hybrid (RRF)</option>
+      </select>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <label style="font-size:12px;font-family:var(--mono);color:var(--ink-muted);">top-k</label>
+        <input type="range" id="q-topk" min="1" max="8" value="4" step="1" style="width:80px;">
+        <span class="val" id="q-topk-v">4</span>
+      </div>
+    </div>
+    <div id="q-results"></div>
+    <div id="q-info" class="callout callout-info" style="margin-top:12px;"></div>
+  </div>
+
+  <h2 id="topk">top-k, threshold, and diversity</h2>
+
+  <h3>top-k</h3>
+  <p>Return the k most similar chunks regardless of their actual score. Problem: if k=10 and only 3 chunks are genuinely relevant, you're stuffing 7 irrelevant chunks into your prompt — which confuses the LLM.</p>
+
+  <h3>Similarity threshold</h3>
+  <p>Only return chunks with cosine similarity above a threshold (e.g. 0.75). Cleaner — but requires calibrating the threshold per embedding model, which varies.</p>
+
+  <h3>MMR — Maximum Marginal Relevance</h3>
+  <p>A smarter top-k. When selecting the next chunk to return, pick the one that is (a) similar to the query AND (b) different from chunks already selected. Reduces redundancy — instead of 3 near-identical chunks about the same fact, you get diverse coverage.</p>
+
+  <div class="callout callout-info"><strong>When to use MMR:</strong> When your knowledge base has lots of duplicate or near-duplicate content, or when your query could be answered multiple ways and you want diverse context.</div>
+
+  <pre><span class="hl-key">from</span> langchain_community.vectorstores <span class="hl-key">import</span> Chroma
+retriever = vectorstore.as_retriever(
+    search_type=<span class="hl-str">"mmr"</span>,
+    search_kwargs={<span class="hl-str">"k"</span>: <span class="hl-num">5</span>, <span class="hl-str">"fetch_k"</span>: <span class="hl-num">20</span>, <span class="hl-str">"lambda_mult"</span>: <span class="hl-num">0.5</span>}
+)<span class="hl-com">  # lambda_mult: 1=max relevance, 0=max diversity</span></pre>
+
+  <h2 id="rerank">Reranking with cross-encoders</h2>
+  <p>Bi-encoder search (embedding model) is fast but imprecise — it compares query and document independently. A <strong>cross-encoder</strong> sees both query and document simultaneously, like a reader actually reading both and deciding relevance. Much more accurate. Much slower.</p>
+
+  <p>Solution: <strong>retrieve wide, then rerank narrow.</strong></p>
+  <ol>
+    <li>Retrieve top-50 with fast bi-encoder</li>
+    <li>Rerank those 50 with slow cross-encoder</li>
+    <li>Return top-5 to the LLM</li>
+  </ol>
+
+  <div class="viz-frame" style="padding:22px;">
+    <svg viewBox="0 0 680 160" style="width:100%;height:auto;" xmlns="http://www.w3.org/2000/svg">
+      <rect x="20" y="40" width="100" height="80" rx="6" fill="#EBE5F7" stroke="#6B4FA8" stroke-width="0.8"/>
+      <text x="70" y="77" text-anchor="middle" font-family="Geist,sans-serif" font-size="12" font-weight="500" fill="#3D2D6B">Query</text>
+      <text x="70" y="95" text-anchor="middle" font-family="Geist,sans-serif" font-size="11" fill="#534AB7">embed it</text>
+      <line x1="120" y1="80" x2="148" y2="80" stroke="#8A8680" stroke-width="1.5" marker-end="url(#a5)"/>
+      <rect x="150" y="40" width="130" height="80" rx="6" fill="#E1F5EE" stroke="#2C7A7A" stroke-width="0.8"/>
+      <text x="215" y="72" text-anchor="middle" font-family="Geist,sans-serif" font-size="12" font-weight="500" fill="#085041">Bi-encoder</text>
+      <text x="215" y="90" text-anchor="middle" font-family="Geist,sans-serif" font-size="11" fill="#0F6E56">retrieve top-50</text>
+      <text x="215" y="106" text-anchor="middle" font-family="Geist,sans-serif" font-size="10" fill="#0F6E56">fast (&lt;50ms)</text>
+      <line x1="280" y1="80" x2="308" y2="80" stroke="#8A8680" stroke-width="1.5" marker-end="url(#a5)"/>
+      <rect x="310" y="40" width="150" height="80" rx="6" fill="#FAEEDA" stroke="#B8862F" stroke-width="0.8"/>
+      <text x="385" y="72" text-anchor="middle" font-family="Geist,sans-serif" font-size="12" font-weight="500" fill="#633806">Cross-encoder</text>
+      <text x="385" y="90" text-anchor="middle" font-family="Geist,sans-serif" font-size="11" fill="#854F0B">rerank to top-5</text>
+      <text x="385" y="106" text-anchor="middle" font-family="Geist,sans-serif" font-size="10" fill="#854F0B">slow but precise</text>
+      <line x1="460" y1="80" x2="488" y2="80" stroke="#8A8680" stroke-width="1.5" marker-end="url(#a5)"/>
+      <rect x="490" y="40" width="130" height="80" rx="6" fill="#E8F0E0" stroke="#4A6B3A" stroke-width="0.8"/>
+      <text x="555" y="72" text-anchor="middle" font-family="Geist,sans-serif" font-size="12" font-weight="500" fill="#2E4818">Top-5 to LLM</text>
+      <text x="555" y="90" text-anchor="middle" font-family="Geist,sans-serif" font-size="11" fill="#3B6D11">high precision</text>
+      <defs><marker id="a5" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#8A8680"/></marker></defs>
+    </svg>
+    <div class="viz-caption">Two-stage retrieval: fast bi-encoder for recall, slow cross-encoder for precision.</div>
+  </div>
+
+  <pre><span class="hl-key">from</span> sentence_transformers <span class="hl-key">import</span> CrossEncoder
+
+reranker = CrossEncoder(<span class="hl-str">'cross-encoder/ms-marco-MiniLM-L-6-v2'</span>)
+
+<span class="hl-com"># Stage 1: fast vector search</span>
+candidates = vector_db.query(query_vec, top_k=<span class="hl-num">50</span>)
+
+<span class="hl-com"># Stage 2: rerank with cross-encoder</span>
+pairs = [(query, c.text) <span class="hl-key">for</span> c <span class="hl-key">in</span> candidates]
+scores = reranker.predict(pairs)
+reranked = <span class="hl-fn">sorted</span>(<span class="hl-fn">zip</span>(candidates, scores), key=<span class="hl-key">lambda</span> x: x[<span class="hl-num">1</span>], reverse=<span class="hl-key">True</span>)
+top5 = [doc <span class="hl-key">for</span> doc, score <span class="hl-key">in</span> reranked[:5]]</pre>
+
+  <div class="callout callout-info"><strong>Free reranker:</strong> <code>cross-encoder/ms-marco-MiniLM-L-6-v2</code> on HuggingFace runs locally on CPU. Cohere Rerank and Jina Rerank have free tiers as APIs.</div>
+
+  <h2 id="filter">Metadata filtering</h2>
+  <p>Before or alongside vector search, filter by metadata. Only search documents from a certain date, source, author, or category.</p>
+  <pre><span class="hl-com"># ChromaDB metadata filter</span>
+results = collection.query(
+    query_texts=[<span class="hl-str">"what is RAG?"</span>],
+    where={<span class="hl-str">"source"</span>: <span class="hl-str">"ml_paper.pdf"</span>},
+    n_results=<span class="hl-num">5</span>
+)
+
+<span class="hl-com"># Qdrant payload filter</span>
+from qdrant_client.models <span class="hl-key">import</span> Filter, FieldCondition, MatchValue
+results = client.search(
+    collection_name=<span class="hl-str">"docs"</span>, query_vector=query_vec,
+    query_filter=Filter(must=[FieldCondition(key=<span class="hl-str">"year"</span>, match=MatchValue(value=<span class="hl-num">2024</span>))]),
+    limit=<span class="hl-num">5</span>
+)</pre>
+
+  <h2 id="code">Full retrieval pipeline</h2>
+  <pre><span class="hl-key">from</span> sentence_transformers <span class="hl-key">import</span> SentenceTransformer, CrossEncoder
+<span class="hl-key">import</span> chromadb
+
+<span class="hl-com"># Setup</span>
+embedder = SentenceTransformer(<span class="hl-str">'all-MiniLM-L6-v2'</span>)
+reranker = CrossEncoder(<span class="hl-str">'cross-encoder/ms-marco-MiniLM-L-6-v2'</span>)
+db = chromadb.PersistentClient(<span class="hl-str">"./db"</span>)
+col = db.get_collection(<span class="hl-str">"docs"</span>)
+
+<span class="hl-key">def</span> <span class="hl-fn">retrieve</span>(query, top_k=<span class="hl-num">5</span>):
+    <span class="hl-com"># Embed query</span>
+    qvec = embedder.encode([query])[<span class="hl-num">0</span>].tolist()
+
+    <span class="hl-com"># Stage 1: broad semantic search</span>
+    results = col.query(query_embeddings=[qvec], n_results=<span class="hl-num">40</span>)
+    candidates = results[<span class="hl-str">'documents'</span>][<span class="hl-num">0</span>]
+
+    <span class="hl-com"># Stage 2: rerank</span>
+    scores = reranker.predict([(query, c) <span class="hl-key">for</span> c <span class="hl-key">in</span> candidates])
+    ranked = <span class="hl-fn">sorted</span>(<span class="hl-fn">zip</span>(candidates, scores), key=<span class="hl-key">lambda</span> x: x[<span class="hl-num">1</span>], reverse=<span class="hl-key">True</span>)
+
+    <span class="hl-key">return</span> [doc <span class="hl-key">for</span> doc, _ <span class="hl-key">in</span> ranked[:top_k]]</pre>
+
+  <div class="pnnav">
+    <a href="04-vector-databases.html"><div class="label">← Previous</div><div class="title">04 · Vector DBs</div></a>
+    <a href="06-advanced-rag.html" class="next"><div class="label">Next →</div><div class="title">06 · Advanced RAG</div></a>
+  </div>
+</div>
+
+<div class="footer">rag.lab · 05 · querying &amp; retrieval</div>
+
+<script>
+const CORPUS = [
+  {id:0, text:"Machine learning is a subset of AI that enables systems to learn from data automatically.", tags:["ml","learning","ai"], keywords:["machine","learning","ai","data","systems"]},
+  {id:1, text:"Deep learning uses neural networks with many layers to learn complex representations.", tags:["ml","deep","neural"], keywords:["deep","learning","neural","networks","layers"]},
+  {id:2, text:"RAG stands for Retrieval-Augmented Generation. It combines vector search with LLMs.", tags:["rag","llm"], keywords:["rag","retrieval","augmented","generation","search","llm"]},
+  {id:3, text:"The indexing pipeline loads documents, chunks them, embeds them, and stores in a vector DB.", tags:["rag","index"], keywords:["indexing","pipeline","chunks","embed","vector","documents"]},
+  {id:4, text:"Embeddings are dense vector representations that capture semantic meaning of text.", tags:["embed","vector"], keywords:["embeddings","vector","semantic","meaning","dense"]},
+  {id:5, text:"Cosine similarity measures the angle between two vectors to determine their closeness.", tags:["embed","math"], keywords:["cosine","similarity","vectors","angle","distance"]},
+  {id:6, text:"Python is a high-level programming language known for readability and versatility.", tags:["python","code"], keywords:["python","programming","language","code","syntax"]},
+  {id:7, text:"LangChain is a framework for building applications with language models and retrievers.", tags:["rag","framework"], keywords:["langchain","framework","language","models","retrievers"]},
+  {id:8, text:"FAISS is Meta's library for fast approximate nearest neighbor search at scale.", tags:["vectordb","faiss"], keywords:["faiss","meta","approximate","nearest","neighbor","search"]},
+  {id:9, text:"HNSW builds a multi-layer graph to enable fast approximate vector search.", tags:["vectordb","hnsw"], keywords:["hnsw","graph","layers","fast","approximate","vector"]},
+  {id:10, text:"Chunking splits documents into smaller pieces for embedding and retrieval.", tags:["rag","chunk"], keywords:["chunking","splits","documents","embedding","retrieval","pieces"]},
+  {id:11, text:"Cross-encoders rerank candidate documents by scoring query-document pairs jointly.", tags:["rag","rerank"], keywords:["cross-encoder","rerank","candidates","scoring","query","jointly"]},
+];
+
+const QUERY_SEMANTIC = {
+  ml:   [0.95,0.88,0.40,0.32,0.55,0.30,0.10,0.42,0.18,0.20,0.38,0.22],
+  rag:  [0.30,0.25,0.97,0.92,0.45,0.28,0.05,0.75,0.30,0.25,0.55,0.60],
+  embed:[0.45,0.50,0.40,0.30,0.97,0.88,0.08,0.25,0.30,0.35,0.32,0.20],
+  python:[0.10,0.12,0.05,0.08,0.10,0.08,0.97,0.18,0.08,0.08,0.10,0.08],
+  index:[0.38,0.30,0.60,0.92,0.40,0.20,0.12,0.45,0.25,0.20,0.75,0.30],
+};
+
+function bm25Score(doc, query) {
+  const qwords = query.toLowerCase().split(/\W+/);
+  let score = 0;
+  qwords.forEach(w => { if(doc.keywords.includes(w)) score += 1 / (1 + doc.keywords.length * 0.05); });
+  return Math.min(0.99, score);
+}
+
+function renderResults() {
+  const qid = document.getElementById('q-select').value;
+  const mode = document.getElementById('q-mode').value;
+  const topk = parseInt(document.getElementById('q-topk').value);
+  document.getElementById('q-topk-v').textContent = topk;
+  const queryText = document.getElementById('q-select').options[document.getElementById('q-select').selectedIndex].text;
+  const semanticScores = QUERY_SEMANTIC[qid] || CORPUS.map(()=>0.5);
+  const keywordScores = CORPUS.map(d => bm25Score(d, queryText));
+
+  let ranked;
+  if (mode === 'semantic') {
+    ranked = CORPUS.map((d,i) => ({...d, score: semanticScores[i], reason:'semantic match'})).sort((a,b)=>b.score-a.score);
+  } else if (mode === 'keyword') {
+    ranked = CORPUS.map((d,i) => ({...d, score: keywordScores[i], reason:'keyword overlap'})).sort((a,b)=>b.score-a.score);
+  } else {
+    const k = 60;
+    const semRanked = [...semanticScores.map((s,i)=>({i,s})).sort((a,b)=>b.s-a.s)];
+    const kwRanked = [...keywordScores.map((s,i)=>({i,s})).sort((a,b)=>b.s-a.s)];
+    const rrfScores = CORPUS.map(()=>0);
+    semRanked.forEach((item, rank) => { rrfScores[item.i] += 1/(rank+k); });
+    kwRanked.forEach((item, rank) => { rrfScores[item.i] += 1/(rank+k); });
+    ranked = CORPUS.map((d,i) => ({...d, score: rrfScores[i], reason:'hybrid RRF'})).sort((a,b)=>b.score-a.score);
+  }
+
+  const shown = ranked.slice(0, topk);
+  const maxScore = shown[0]?.score || 1;
+  let html = '';
+  shown.forEach((doc, i) => {
+    const pct = Math.round((doc.score / maxScore) * 100);
+    const barColor = i === 0 ? '#C84B31' : i === 1 ? '#B8862F' : '#2C7A7A';
+    html += `<div style="padding:12px 16px;border:1px solid var(--border);border-radius:8px;margin-bottom:8px;${i===0?'border-color:#C84B31;background:var(--accent-soft)':''}">
+      <div style="display:flex;align-items:baseline;justify-content:space-between;margin-bottom:6px;">
+        <span style="font-size:12px;font-family:var(--mono);color:var(--ink-soft);">#${i+1}</span>
+        <span style="font-size:11px;font-family:var(--mono);color:${i===0?'var(--accent)':'var(--ink-muted)'};">${(doc.score*100).toFixed(mode==='hybrid'?1:0)}${mode==='hybrid'?' RRF':'%'}</span>
+      </div>
+      <div style="font-size:13.5px;color:var(--ink);margin-bottom:8px;">${doc.text}</div>
+      <div style="height:4px;background:var(--border);border-radius:2px;">
+        <div style="width:${pct}%;height:100%;background:${barColor};border-radius:2px;transition:width 0.3s;"></div>
+      </div>
+    </div>`;
+  });
+  document.getElementById('q-results').innerHTML = html;
+  const infoMap = {
+    semantic: `Ranked by cosine similarity between query and chunk embeddings. Paraphrases match; exact terms may not.`,
+    keyword: `Ranked by BM25 keyword overlap. Exact and partial word matches. Semantic meaning ignored.`,
+    hybrid: `Reciprocal Rank Fusion of semantic + keyword ranks. Results appearing in both lists bubble up.`,
+  };
+  document.getElementById('q-info').innerHTML = `<strong>${mode.charAt(0).toUpperCase()+mode.slice(1)} search:</strong> ${infoMap[mode]}`;
+}
+
+['q-select','q-mode','q-topk'].forEach(id => {
+  document.getElementById(id).addEventListener('change', renderResults);
+  document.getElementById(id).addEventListener('input', renderResults);
+});
+renderResults();
+</script>
+</body>
+</html> -->
+
+
+
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>05 · Querying — RAG Learning Lab</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;1,9..144,400;1,9..144,500&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+<style>
+.analogy{border:1px solid var(--accent2,#B8862F);border-radius:12px;padding:20px 24px;margin:24px 0;}
+.analogy-label{font-family:var(--mono);font-size:11px;color:var(--accent2,#B8862F);text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px;}
+.analogy p{color:var(--ink-soft);margin-bottom:0;}
+
+/* ranked list items */
+.rank-list{display:flex;flex-direction:column;gap:6px;}
+.rank-item{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:6px;border:1px solid var(--border);font-size:13px;transition:all .25s;}
+.rank-item .rank-num{font-family:var(--mono);font-size:11px;color:var(--ink-muted);min-width:20px;}
+.rank-item .rank-bar{height:4px;border-radius:2px;flex:1;background:var(--border);}
+.rank-item .rank-fill{height:100%;border-radius:2px;transition:width .4s;}
+.rank-item .rank-score{font-family:var(--mono);font-size:11px;min-width:38px;text-align:right;color:var(--ink-muted);}
+
+/* MMR canvas wrapper */
+.mmr-legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--ink-muted);margin-top:10px;}
+.mmr-legend span{display:flex;align-items:center;gap:5px;}
+.mmr-legend i{width:10px;height:10px;border-radius:50%;display:inline-block;}
+
+/* encoder comparison */
+.enc-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:20px 0;}
+.enc-card{background:var(--bg-card,var(--bg-code));border:1px solid var(--border);border-radius:12px;padding:18px;}
+.enc-card h4{font-size:14px;font-weight:600;margin-bottom:8px;}
+.enc-card p{font-size:13px;color:var(--ink-soft);margin-bottom:0;}
+
+/* kv cache table */
+.kv-row{display:flex;gap:8px;margin-bottom:6px;align-items:center;font-size:13px;}
+.kv-token{background:var(--bg-code);border:1px solid var(--border);border-radius:4px;padding:3px 8px;font-family:var(--mono);font-size:12px;}
+.kv-token.cached{background:#E1F5EE;border-color:#2C7A7A;color:#085041;}
+.kv-token.new{background:#FAEEDA;border-color:#B8862F;color:#633806;}
+@media(prefers-color-scheme:dark){
+  .kv-token.cached{background:#0F6E5622;border-color:#2C7A7A;color:#5DCAA5;}
+  .kv-token.new{background:#B8862F22;border-color:#B8862F;color:#FAC775;}
+}
+@media(max-width:600px){.enc-grid{grid-template-columns:1fr;}}
+</style>
+</head>
+<body>
+<nav class="topnav">
+  <div class="topnav-inner">
+    <a href="index.html" class="brand">rag<span class="brand-dot">.</span>lab</a>
+    <div class="nav-links">
+      <a href="index.html" class="nav-link">Overview</a>
+      <a href="01-indexing.html" class="nav-link">Indexing</a>
+      <a href="02-chunking.html" class="nav-link">Chunking</a>
+      <a href="03-embedding.html" class="nav-link">Embedding</a>
+      <a href="04-vector-databases.html" class="nav-link">Vector DBs</a>
+      <a href="05-querying.html" class="nav-link active">Querying</a>
+      <a href="06-advanced-rag.html" class="nav-link">Advanced</a>
+      <a href="07-evaluation.html" class="nav-link">Evaluation</a>
+    </div>
+  </div>
+</nav>
+
+<div class="container-narrow">
+  <div class="section-eyebrow">Stage 05 of 05</div>
+  <h1>Search &amp; <span class="italic">retrieval</span></h1>
+  <p class="hero-lead">You've indexed, chunked, embedded, and stored. Now someone asks a question. How do you find the right chunks? This page covers every search strategy — with real analogies and interactive demos — plus the reranking, MMR, and caching steps that make them production-ready.</p>
+
+  <div class="toc">
+    <div class="toc-title">In this section</div>
+    <ul>
+      <li><a href="#semantic">Semantic (vector) search</a></li>
+      <li><a href="#keyword">Keyword search — BM25</a></li>
+      <li><a href="#hybrid">Hybrid search + RRF visualized</a></li>
+      <li><a href="#playground">Live retrieval playground</a></li>
+      <li><a href="#topk">top-k, threshold, MMR</a></li>
+      <li><a href="#mmr-demo">MMR diversity demo</a></li>
+      <li><a href="#rerank">Bi-encoders vs Cross-encoders</a></li>
+      <li><a href="#kvcache">KV Cache &amp; prompt caching</a></li>
+      <li><a href="#filter">Metadata filtering</a></li>
+      <li><a href="#code">Full pipeline code</a></li>
+    </ul>
+  </div>
+
+  <!-- ════════════════════════════════════════ -->
+  <h2 id="semantic">Semantic (vector) search</h2>
+
+  <div class="analogy">
+    <div class="analogy-label">Plain English analogy</div>
+    <p><strong>Think of it like a librarian who understands ideas, not just words.</strong> You ask "how do cars work?" — she finds books on "automotive engineering", "combustion engines", and "vehicle mechanics" even if none of them contains the word "car". She understands <em>meaning</em>. Semantic search works the same way: the query and every document are converted to coordinates in "meaning space", then the closest coordinates win.</p>
+  </div>
+
+  <p>Embed the query into the same vector space as your stored chunks. Find the k stored vectors closest by cosine distance. The power: synonyms, paraphrases, and related concepts match even if no words overlap. "How do cars work?" finds chunks about "automotive engineering".</p>
+
+  <pre><span class="hl-com"># Embed the query the same way you embedded your documents</span>
+query_vec = embed_model.encode(<span class="hl-str">"what is gradient descent?"</span>)
+
+<span class="hl-com"># ANN search — returns top-k chunk IDs and distances</span>
+results = vector_db.query(query_vec, top_k=<span class="hl-num">5</span>)
+
+<span class="hl-com"># results might include: "optimization algorithm", "loss surface",
+# "backpropagation" — no shared words, but semantically close</span></pre>
+
+  <div class="proscons">
+    <div class="pros"><h4>Pros</h4><ul><li>Understands synonyms — "car" matches "automobile"</li><li>Works across languages with multilingual models</li><li>Finds conceptually related content with zero word overlap</li></ul></div>
+    <div class="cons"><h4>Cons</h4><ul><li>Misses exact product codes, error codes, proper nouns</li><li>Can return plausible-sounding but irrelevant chunks</li><li>Quality depends entirely on the embedding model</li></ul></div>
+  </div>
+
+  <!-- ════════════════════════════════════════ -->
+  <h2 id="keyword">Keyword search — BM25</h2>
+
+  <div class="analogy">
+    <div class="analogy-label">Plain English analogy</div>
+    <p><strong>Think of it like a Ctrl+F search, but smarter.</strong> It counts how many query words appear in each document, but weights rare words more heavily (if your query contains "CUDA_OUT_OF_MEMORY", a document containing that exact string ranks much higher than one containing the word "memory" 50 times). It also normalizes for document length so longer documents don't automatically win.</p>
+  </div>
+
+  <p>BM25 counts word overlaps weighted by term rarity (IDF) and document length. It's what powers Elasticsearch and most search engines. Great baseline that's hard to beat for precise terminology queries.</p>
+
+  <div class="proscons">
+    <div class="pros"><h4>Pros</h4><ul><li>Exact matches always found — error codes, model names, IDs</li><li>Interpretable: you can see which words caused the match</li><li>Fast, no model needed at query time</li></ul></div>
+    <div class="cons"><h4>Cons</h4><ul><li>"vehicle" doesn't match "car" — vocabulary must overlap exactly</li><li>Paraphrased queries miss completely</li><li>Doesn't understand context or word order</li></ul></div>
+  </div>
+
+  <!-- ════════════════════════════════════════ -->
+  <h2 id="hybrid">Hybrid search — the production standard</h2>
+
+  <div class="analogy">
+    <div class="analogy-label">Plain English analogy</div>
+    <p><strong>Think of two judges ranking the same candidates.</strong> Judge A (semantic) rates based on conceptual similarity. Judge B (BM25) rates based on exact word matches. Then you ask: "which candidates both judges ranked highly?" Those are the most trustworthy results. A candidate ranked #1 by one judge and #2 by the other beats a candidate ranked #1 by just one judge. That's exactly what Reciprocal Rank Fusion does.</p>
+  </div>
+
+  <p>Run both semantic and BM25 in parallel. Merge the two ranked lists using <strong>Reciprocal Rank Fusion (RRF)</strong>. For each result: score = 1/(rank_in_semantic + 60) + 1/(rank_in_BM25 + 60). Results appearing near the top of <em>both</em> lists get the highest final score.</p>
+
+  <pre><span class="hl-key">def</span> <span class="hl-fn">rrf</span>(rankings, k=<span class="hl-num">60</span>):
+    scores = {}
+    <span class="hl-key">for</span> ranked_list <span class="hl-key">in</span> rankings:        <span class="hl-com"># each list = [doc_id, doc_id, ...]</span>
+        <span class="hl-key">for</span> rank, doc_id <span class="hl-key">in</span> <span class="hl-fn">enumerate</span>(ranked_list):
+            scores[doc_id] = scores.get(doc_id, <span class="hl-num">0</span>) + <span class="hl-num">1</span> / (rank + k)
+    <span class="hl-key">return</span> <span class="hl-fn">sorted</span>(scores, key=scores.get, reverse=<span class="hl-key">True</span>)</pre>
+
+  <!-- RRF VISUALIZATION -->
+  <div class="panel">
+    <div class="panel-header">
+      <div class="panel-title">RRF merge — watch the two lists combine</div>
+      <span style="font-size:12px;color:var(--ink-muted)">Drag a doc up/down in either list, see final score change</span>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 24px 1fr;gap:0;align-items:start;">
+      <div>
+        <div style="font-size:11px;font-family:var(--mono);color:var(--ink-muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px;">Semantic list</div>
+        <div id="rrf-sem" class="rank-list"></div>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:center;padding-top:40px;">
+        <span style="font-size:20px;color:var(--ink-muted);">+</span>
+      </div>
+      <div>
+        <div style="font-size:11px;font-family:var(--mono);color:var(--ink-muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px;">BM25 list</div>
+        <div id="rrf-kw" class="rank-list"></div>
+      </div>
+    </div>
+    <div style="margin-top:20px;border-top:1px solid var(--border);padding-top:16px;">
+      <div style="font-size:11px;font-family:var(--mono);color:var(--ink-muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px;">RRF merged result</div>
+      <div id="rrf-out" class="rank-list"></div>
+    </div>
+    <div style="margin-top:10px;font-size:12px;color:var(--ink-muted);">
+      Docs <strong style="color:var(--accent)">C</strong> and <strong style="color:var(--teal,#1E6E6E)">E</strong> appear near the top of both lists — RRF rewards them. Drag items in either list to see scores update.
+    </div>
+  </div>
+
+  <div class="callout"><strong>Why hybrid wins in practice:</strong> Semantic catches paraphrases; BM25 catches exact terms. Together they cover both failure modes. Most production RAG systems use hybrid — it's rarely worse than either alone and often meaningfully better.</div>
+
+  <!-- ════════════════════════════════════════ -->
+  <h2 id="playground">Live retrieval playground</h2>
+  <p>A simulated knowledge base of 12 chunks. Pick a query and search mode — see how semantic, keyword, and hybrid rank them differently.</p>
+
+  <div class="panel">
+    <div class="panel-header"><div class="panel-title">Retrieval simulation</div></div>
+    <div style="display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap;">
+      <select id="q-select" style="flex:1;min-width:200px;">
+        <option value="ml">What is machine learning?</option>
+        <option value="rag">How does RAG work?</option>
+        <option value="embed">How do embeddings work?</option>
+        <option value="python">Python programming basics</option>
+        <option value="index">How to index documents?</option>
+      </select>
+      <select id="q-mode">
+        <option value="semantic">Semantic</option>
+        <option value="keyword">Keyword (BM25)</option>
+        <option value="hybrid">Hybrid (RRF)</option>
+      </select>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <label style="font-size:12px;font-family:var(--mono);color:var(--ink-muted);">top-k</label>
+        <input type="range" id="q-topk" min="1" max="8" value="4" step="1" style="width:80px;">
+        <span class="val" id="q-topk-v">4</span>
+      </div>
+    </div>
+    <div id="q-results"></div>
+    <div id="q-info" class="callout callout-info" style="margin-top:12px;"></div>
+  </div>
+
+  <!-- ════════════════════════════════════════ -->
+  <h2 id="topk">top-k, threshold, and MMR</h2>
+
+  <h3>top-k</h3>
+  <p>Return the k most similar chunks regardless of their actual score. Problem: if k=10 and only 3 chunks are genuinely relevant, you're stuffing 7 irrelevant chunks into your prompt — which confuses the LLM and wastes tokens.</p>
+
+  <h3>Similarity threshold</h3>
+  <p>Only return chunks with cosine similarity above a cutoff (e.g. 0.75). Cleaner — but you need to calibrate the threshold per embedding model. A chunk with 0.74 similarity might still be relevant; 0.76 might be noise.</p>
+
+  <!-- Top-k vs threshold interactive -->
+  <div class="panel">
+    <div class="panel-header">
+      <div class="panel-title">top-k vs threshold comparison</div>
+      <span style="font-size:12px;color:var(--ink-muted)">Adjust both — see which chunks each strategy keeps</span>
+    </div>
+    <canvas id="topk-canvas" width="680" height="220" style="width:100%;border-radius:6px;background:var(--bg-code);display:block;"></canvas>
+    <div class="controls" style="margin-top:12px;">
+      <div class="control"><label>top-k</label>
+        <input type="range" id="tk-k" min="1" max="10" value="5" step="1">
+        <span class="val" id="tk-k-v">5</span>
+      </div>
+      <div class="control"><label>threshold</label>
+        <input type="range" id="tk-thresh" min="40" max="95" value="65" step="1">
+        <span class="val" id="tk-thresh-v">0.65</span>
+      </div>
+    </div>
+    <div class="metrics" style="margin-top:12px;">
+      <div class="metric"><div class="metric-label">top-k returns</div><div class="metric-value" id="tk-count-k">5</div></div>
+      <div class="metric"><div class="metric-label">threshold returns</div><div class="metric-value" id="tk-count-t">—</div></div>
+      <div class="metric"><div class="metric-label">overlap</div><div class="metric-value" id="tk-overlap">—</div></div>
+    </div>
+  </div>
+
+  <h3>MMR — Maximum Marginal Relevance</h3>
+  <p>A smarter top-k. When selecting the next chunk, MMR picks the one that is (a) <strong>similar to the query</strong> AND (b) <strong>different from chunks already selected</strong>. Instead of 3 near-identical paragraphs about the same fact, you get diverse coverage of the topic.</p>
+
+  <div class="analogy">
+    <div class="analogy-label">Plain English analogy</div>
+    <p><strong>Imagine choosing 5 team members for a quiz competition.</strong> Top-k would pick the 5 highest-scorers — but if they all specialize in history, you're weak on science and pop culture. MMR would pick the best history expert, then the best science expert (who adds new knowledge), then the best pop culture expert, and so on. Each new pick maximizes what's added, not just how good they are in isolation.</p>
+  </div>
+
+  <pre><span class="hl-key">from</span> langchain_community.vectorstores <span class="hl-key">import</span> Chroma
+retriever = vectorstore.as_retriever(
+    search_type=<span class="hl-str">"mmr"</span>,
+    search_kwargs={
+        <span class="hl-str">"k"</span>: <span class="hl-num">5</span>,          <span class="hl-com"># final number of chunks to return</span>
+        <span class="hl-str">"fetch_k"</span>: <span class="hl-num">20</span>,   <span class="hl-com"># candidate pool to consider</span>
+        <span class="hl-str">"lambda_mult"</span>: <span class="hl-num">0.5</span>  <span class="hl-com"># 1.0=max relevance, 0.0=max diversity</span>
+    }
+)</pre>
+
+  <!-- MMR DEMO -->
+  <h2 id="mmr-demo" style="margin-top:32px;">MMR diversity demo — interactive</h2>
+  <p>Each dot below is a document chunk in 2D embedding space. The amber star is your query. Watch how top-k greedily picks the nearest — often from the same cluster. MMR spreads picks across the space for better coverage.</p>
+
+  <div class="panel">
+    <div class="panel-header">
+      <div class="panel-title">Top-k vs MMR selection</div>
+      <span style="font-size:12px;color:var(--ink-muted)">Click canvas to move query · adjust λ (lambda)</span>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+      <div>
+        <div style="font-size:11px;font-family:var(--mono);color:var(--ink-muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px;text-align:center;">Top-k (greedy)</div>
+        <canvas id="mmr-topk" width="310" height="280" style="width:100%;border-radius:6px;background:var(--bg-code);cursor:crosshair;display:block;"></canvas>
+      </div>
+      <div>
+        <div style="font-size:11px;font-family:var(--mono);color:var(--ink-muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px;text-align:center;">MMR (diverse)</div>
+        <canvas id="mmr-mmr" width="310" height="280" style="width:100%;border-radius:6px;background:var(--bg-code);cursor:crosshair;display:block;"></canvas>
+      </div>
+    </div>
+    <div class="controls" style="margin-top:12px;">
+      <div class="control"><label>k (picks)</label>
+        <input type="range" id="mmr-k" min="2" max="8" value="4" step="1">
+        <span class="val" id="mmr-k-v">4</span>
+      </div>
+      <div class="control"><label>λ (relevance←→diversity)</label>
+        <input type="range" id="mmr-lambda" min="0" max="100" value="50" step="5">
+        <span class="val" id="mmr-lambda-v">0.5</span>
+      </div>
+    </div>
+    <div class="mmr-legend">
+      <span><i style="background:#B8862F;"></i>Query</span>
+      <span><i style="background:#C84B31;border:2px solid #C84B31;"></i>Selected</span>
+      <span><i style="background:var(--ink-muted);opacity:.5;"></i>Not selected</span>
+    </div>
+  </div>
+
+  <!-- ════════════════════════════════════════ -->
+  <h2 id="rerank">Reranking — bi-encoders vs cross-encoders</h2>
+
+  <p>There are two fundamentally different ways to measure how relevant a document is to a query. Understanding this distinction is the key to understanding reranking.</p>
+
+  <div class="enc-grid">
+    <div class="enc-card">
+      <h4 style="color:var(--teal,#1E6E6E);">Bi-encoder (embedding model)</h4>
+      <p>Encodes query and document <em>independently</em> into vectors. Similarity = cosine distance between vectors. Fast — you pre-compute all document vectors once. But accuracy is limited because query and document never "see" each other during encoding.</p>
+      <div style="margin-top:10px;font-size:12px;font-family:var(--mono);color:var(--ink-muted);">Speed: ★★★★★ · Accuracy: ★★★☆☆</div>
+    </div>
+    <div class="enc-card">
+      <h4 style="color:var(--accent,#C84B31);">Cross-encoder (reranker)</h4>
+      <p>Concatenates query + document and passes both through a transformer together. The model sees full interaction — every word in the query can attend to every word in the document. Much more accurate. But you can't pre-compute: must run on every query-doc pair at query time.</p>
+      <div style="margin-top:10px;font-size:12px;font-family:var(--mono);color:var(--ink-muted);">Speed: ★★☆☆☆ · Accuracy: ★★★★★</div>
+    </div>
+  </div>
+
+  <!-- Bi vs Cross encoder visualization -->
+  <div class="panel">
+    <div class="panel-header">
+      <div class="panel-title">Bi-encoder vs cross-encoder — visualized</div>
+    </div>
+    <canvas id="enc-canvas" width="680" height="320" style="width:100%;border-radius:6px;background:var(--bg-code);display:block;"></canvas>
+    <div style="display:flex;gap:20px;margin-top:10px;font-size:12px;color:var(--ink-muted);flex-wrap:wrap;">
+      <span>🟢 Bi-encoder: query and doc encoded <em>separately</em>, then compared</span>
+      <span>🔴 Cross-encoder: query and doc encoded <em>together</em> — full attention across both</span>
+    </div>
+  </div>
+
+  <h3>Two-stage retrieval pipeline</h3>
+  <p>The solution: use bi-encoder for wide retrieval (fast), then cross-encoder to rerank the shortlist (precise).</p>
+  <ol>
+    <li>Retrieve top-50 with fast bi-encoder (~2ms)</li>
+    <li>Rerank those 50 with slow cross-encoder (~200ms)</li>
+    <li>Return top-5 to the LLM — high precision with manageable latency</li>
+  </ol>
+
+  <div class="panel" style="padding:0;overflow:hidden;">
+    <canvas id="pipeline-canvas" width="680" height="120" style="width:100%;display:block;background:var(--bg-code);"></canvas>
+  </div>
+
+  <pre><span class="hl-key">from</span> sentence_transformers <span class="hl-key">import</span> CrossEncoder
+
+reranker = CrossEncoder(<span class="hl-str">'cross-encoder/ms-marco-MiniLM-L-6-v2'</span>)
+
+<span class="hl-com"># Stage 1: fast ANN search — cast a wide net</span>
+candidates = vector_db.query(query_vec, top_k=<span class="hl-num">50</span>)
+
+<span class="hl-com"># Stage 2: cross-encoder scores each (query, doc) pair jointly</span>
+pairs = [(query_text, c.text) <span class="hl-key">for</span> c <span class="hl-key">in</span> candidates]
+scores = reranker.predict(pairs)
+
+<span class="hl-com"># Sort by cross-encoder score, keep top-5</span>
+reranked = <span class="hl-fn">sorted</span>(<span class="hl-fn">zip</span>(candidates, scores), key=<span class="hl-key">lambda</span> x: x[<span class="hl-num">1</span>], reverse=<span class="hl-key">True</span>)
+top5 = [doc <span class="hl-key">for</span> doc, _ <span class="hl-key">in</span> reranked[:<span class="hl-num">5</span>]]</pre>
+
+  <!-- Reranking position change visualization -->
+  <div class="panel">
+    <div class="panel-header">
+      <div class="panel-title">Before and after reranking</div>
+      <span style="font-size:12px;color:var(--ink-muted)">See how cross-encoder shuffles the bi-encoder ranking</span>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 40px 1fr;gap:0;align-items:start;">
+      <div>
+        <div style="font-size:11px;font-family:var(--mono);color:var(--ink-muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px;">Bi-encoder (before)</div>
+        <div id="rerank-before" class="rank-list"></div>
+      </div>
+      <canvas id="rerank-arrows" width="40" height="280" style="display:block;"></canvas>
+      <div>
+        <div style="font-size:11px;font-family:var(--mono);color:var(--ink-muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px;">Cross-encoder (after)</div>
+        <div id="rerank-after" class="rank-list"></div>
+      </div>
+    </div>
+    <div style="margin-top:10px;font-size:12px;color:var(--ink-muted);">
+      <span style="color:var(--success,#2E7D4F)">▲ green</span> = promoted by reranker ·
+      <span style="color:var(--accent)">▼ red</span> = demoted ·
+      <span style="color:var(--ink-muted)">— gray</span> = same position
+    </div>
+    <div style="margin-top:10px;">
+      <button id="rerank-shuffle" class="primary">Shuffle example</button>
+    </div>
+  </div>
+
+  <div class="callout callout-info"><strong>Free rerankers:</strong> <code>cross-encoder/ms-marco-MiniLM-L-6-v2</code> on HuggingFace runs on CPU. Cohere Rerank and Jina Rerank both have free API tiers. Reranking is almost always worth the extra latency — it's the single highest-ROI improvement for RAG quality.</div>
+
+  <!-- ════════════════════════════════════════ -->
+  <h2 id="kvcache">KV Cache &amp; prompt caching</h2>
+
+  <div class="analogy">
+    <div class="analogy-label">Plain English analogy</div>
+    <p><strong>Imagine rereading the same 10-page instruction manual every time someone asks you a new question about it.</strong> Wasteful. Instead, you read it once and keep your notes. That's the KV cache: the transformer processes each token once, stores the Key and Value matrices in memory, and reuses them for subsequent tokens. For RAG, this means retrieved chunks injected into the prompt are computed once per session — not re-processed for every output token.</p>
+  </div>
+
+  <p>In transformers, every token generates a Key (K) and Value (V) matrix used by the attention mechanism. These are cached so the model doesn't recompute them as it generates new tokens. For RAG, this matters in two ways:</p>
+
+  <!-- KV cache visualization -->
+  <div class="panel">
+    <div class="panel-header">
+      <div class="panel-title">How KV cache works in a RAG prompt</div>
+    </div>
+    <canvas id="kv-canvas" width="680" height="260" style="width:100%;border-radius:6px;background:var(--bg-code);display:block;"></canvas>
+    <div style="margin-top:12px;display:flex;gap:20px;font-size:12px;color:var(--ink-muted);flex-wrap:wrap;">
+      <span><span style="display:inline-block;width:10px;height:10px;background:#1E6E6E;border-radius:2px;margin-right:4px;"></span>Cached — computed once</span>
+      <span><span style="display:inline-block;width:10px;height:10px;background:#B8862F;border-radius:2px;margin-right:4px;"></span>New — computed this turn</span>
+      <span><span style="display:inline-block;width:10px;height:10px;background:var(--border);border-radius:2px;margin-right:4px;"></span>Not yet generated</span>
+    </div>
+  </div>
+
+  <h3>Prompt caching — save money and latency</h3>
+  <p>APIs like Anthropic (Claude) and OpenAI now support <strong>prompt caching</strong>: if the beginning of your prompt is identical across requests, the provider caches the KV state server-side. For RAG, your retrieved chunks + system prompt can be cached, meaning you only pay to process the user's question and the generated answer.</p>
+
+  <table class="comp-table">
+    <thead><tr><th>Provider</th><th>Cache hit discount</th><th>How to use</th></tr></thead>
+    <tbody>
+      <tr><td>Anthropic (Claude)</td><td>~90% cost reduction on cached tokens</td><td>Add <code>cache_control: {type: "ephemeral"}</code> to system/user blocks</td></tr>
+      <tr><td>OpenAI (GPT-4o)</td><td>50% cost reduction</td><td>Automatic — cache hit if first 1024 tokens match</td></tr>
+      <tr><td>Google (Gemini)</td><td>75% cost reduction</td><td>Explicit context caching API</td></tr>
+    </tbody>
+  </table>
+
+  <pre><span class="hl-com"># Anthropic prompt caching — mark retrieved context as cacheable</span>
+<span class="hl-key">import</span> anthropic
+client = anthropic.Anthropic()
+
+response = client.messages.create(
+    model=<span class="hl-str">"claude-opus-4-5"</span>,
+    max_tokens=<span class="hl-num">1024</span>,
+    system=[{
+        <span class="hl-str">"type"</span>: <span class="hl-str">"text"</span>,
+        <span class="hl-str">"text"</span>: retrieved_context,   <span class="hl-com"># your retrieved chunks</span>
+        <span class="hl-str">"cache_control"</span>: {<span class="hl-str">"type"</span>: <span class="hl-str">"ephemeral"</span>}  <span class="hl-com"># cache this!</span>
+    }],
+    messages=[{<span class="hl-str">"role"</span>: <span class="hl-str">"user"</span>, <span class="hl-str">"content"</span>: user_question}]
+)
+<span class="hl-com"># Second call with same context: ~90% cheaper, ~5× faster</span></pre>
+
+  <div class="callout callout-teal" style="border-left-color:var(--teal,#1E6E6E)"><strong>When prompt caching matters most:</strong> Multi-turn chat (same docs, many questions), large knowledge bases where the same chunks come up repeatedly, and any application where latency is noticeable. If you're calling the LLM more than ~5 times with the same retrieved context, caching pays for itself.</div>
+
+  <!-- ════════════════════════════════════════ -->
+  <h2 id="filter">Metadata filtering</h2>
+  <p>Before or alongside vector search, filter by metadata to narrow the search space. Only search documents from a certain date, source, author, or category. This improves both speed (fewer vectors to search) and quality (irrelevant sources excluded).</p>
+
+  <pre><span class="hl-com"># ChromaDB: filter to one PDF before searching</span>
+results = collection.query(
+    query_texts=[<span class="hl-str">"what is RAG?"</span>],
+    where={<span class="hl-str">"source"</span>: <span class="hl-str">"ml_paper.pdf"</span>},
+    n_results=<span class="hl-num">5</span>
+)
+
+<span class="hl-com"># Qdrant: only return chunks from 2024</span>
+<span class="hl-key">from</span> qdrant_client.models <span class="hl-key">import</span> Filter, FieldCondition, MatchValue
+results = client.search(
+    collection_name=<span class="hl-str">"docs"</span>, query_vector=query_vec,
+    query_filter=Filter(
+        must=[FieldCondition(key=<span class="hl-str">"year"</span>, match=MatchValue(value=<span class="hl-num">2024</span>))]
+    ),
+    limit=<span class="hl-num">5</span>
+)
+
+<span class="hl-com"># pgvector: SQL WHERE + vector search together</span>
+SELECT content FROM docs
+WHERE source = <span class="hl-str">'ml_paper.pdf'</span> AND year >= <span class="hl-num">2024</span>
+ORDER BY embedding &lt;=&gt; query_embedding
+LIMIT <span class="hl-num">5</span>;</pre>
+
+  <!-- ════════════════════════════════════════ -->
+  <h2 id="code">Full retrieval pipeline</h2>
+  <pre><span class="hl-key">from</span> sentence_transformers <span class="hl-key">import</span> SentenceTransformer, CrossEncoder
+<span class="hl-key">import</span> chromadb
+
+<span class="hl-com"># Setup once at startup</span>
+embedder  = SentenceTransformer(<span class="hl-str">'all-MiniLM-L6-v2'</span>)
+reranker  = CrossEncoder(<span class="hl-str">'cross-encoder/ms-marco-MiniLM-L-6-v2'</span>)
+db  = chromadb.PersistentClient(<span class="hl-str">"./db"</span>)
+col = db.get_collection(<span class="hl-str">"docs"</span>)
+
+<span class="hl-key">def</span> <span class="hl-fn">retrieve</span>(query: str, top_k: int = <span class="hl-num">5</span>, source_filter: str = <span class="hl-key">None</span>):
+    <span class="hl-com"># 1. Embed the query</span>
+    qvec = embedder.encode([query])[<span class="hl-num">0</span>].tolist()
+
+    <span class="hl-com"># 2. Wide semantic search (with optional metadata filter)</span>
+    kwargs = {<span class="hl-str">"query_embeddings"</span>: [qvec], <span class="hl-str">"n_results"</span>: <span class="hl-num">40</span>}
+    <span class="hl-key">if</span> source_filter:
+        kwargs[<span class="hl-str">"where"</span>] = {<span class="hl-str">"source"</span>: source_filter}
+    results = col.query(**kwargs)
+    candidates = results[<span class="hl-str">'documents'</span>][<span class="hl-num">0</span>]
+
+    <span class="hl-com"># 3. Cross-encoder reranking</span>
+    scores = reranker.predict([(query, c) <span class="hl-key">for</span> c <span class="hl-key">in</span> candidates])
+    ranked = <span class="hl-fn">sorted</span>(<span class="hl-fn">zip</span>(candidates, scores), key=<span class="hl-key">lambda</span> x: x[<span class="hl-num">1</span>], reverse=<span class="hl-key">True</span>)
+
+    <span class="hl-com"># 4. Return final top-k</span>
+    <span class="hl-key">return</span> [doc <span class="hl-key">for</span> doc, _ <span class="hl-key">in</span> ranked[:top_k]]</pre>
+
+  <div class="pnnav">
+    <a href="04-vector-databases.html"><div class="label">← Previous</div><div class="title">04 · Vector DBs</div></a>
+    <a href="06-advanced-rag.html" class="next"><div class="label">Next →</div><div class="title">06 · Advanced RAG</div></a>
+  </div>
+</div>
+
+<div class="footer">rag.lab · 05 · querying &amp; retrieval</div>
+
+<!-- ════════════════════ SCRIPTS ════════════════════ -->
+<script>
+/* ──── helpers ──── */
+function isDark(){return window.matchMedia('(prefers-color-scheme:dark)').matches;}
+function bg(){return isDark()?'#161412':'#FDFCFA';}
+function bgCode(){return isDark()?'#1E1C19':'#F3F0E8';}
+function ink(){return isDark()?'#E8E6E1':'#1A1814';}
+function inkMuted(){return isDark()?'#6F6B62':'#8A8680';}
+function borderC(){return isDark()?'#2A2825':'#DDD9CE';}
+function seeded(s){return()=>{s=(s*1103515245+12345)&0x7fffffff;return s/0x7fffffff;};}
+
+/* ════════════════════════════════════════
+   PLAYGROUND (original logic, kept)
+════════════════════════════════════════ */
+const CORPUS=[
+  {id:0,text:"Machine learning is a subset of AI that enables systems to learn from data automatically.",tags:["ml","learning","ai"],keywords:["machine","learning","ai","data","systems"]},
+  {id:1,text:"Deep learning uses neural networks with many layers to learn complex representations.",tags:["ml","deep","neural"],keywords:["deep","learning","neural","networks","layers"]},
+  {id:2,text:"RAG stands for Retrieval-Augmented Generation. It combines vector search with LLMs.",tags:["rag","llm"],keywords:["rag","retrieval","augmented","generation","search","llm"]},
+  {id:3,text:"The indexing pipeline loads documents, chunks them, embeds them, and stores in a vector DB.",tags:["rag","index"],keywords:["indexing","pipeline","chunks","embed","vector","documents"]},
+  {id:4,text:"Embeddings are dense vector representations that capture semantic meaning of text.",tags:["embed","vector"],keywords:["embeddings","vector","semantic","meaning","dense"]},
+  {id:5,text:"Cosine similarity measures the angle between two vectors to determine their closeness.",tags:["embed","math"],keywords:["cosine","similarity","vectors","angle","distance"]},
+  {id:6,text:"Python is a high-level programming language known for readability and versatility.",tags:["python","code"],keywords:["python","programming","language","code","syntax"]},
+  {id:7,text:"LangChain is a framework for building applications with language models and retrievers.",tags:["rag","framework"],keywords:["langchain","framework","language","models","retrievers"]},
+  {id:8,text:"FAISS is Meta's library for fast approximate nearest neighbor search at scale.",tags:["vectordb","faiss"],keywords:["faiss","meta","approximate","nearest","neighbor","search"]},
+  {id:9,text:"HNSW builds a multi-layer graph to enable fast approximate vector search.",tags:["vectordb","hnsw"],keywords:["hnsw","graph","layers","fast","approximate","vector"]},
+  {id:10,text:"Chunking splits documents into smaller pieces for embedding and retrieval.",tags:["rag","chunk"],keywords:["chunking","splits","documents","embedding","retrieval","pieces"]},
+  {id:11,text:"Cross-encoders rerank candidate documents by scoring query-document pairs jointly.",tags:["rag","rerank"],keywords:["cross-encoder","rerank","candidates","scoring","query","jointly"]},
+];
+const QUERY_SEMANTIC={
+  ml:  [0.95,0.88,0.40,0.32,0.55,0.30,0.10,0.42,0.18,0.20,0.38,0.22],
+  rag: [0.30,0.25,0.97,0.92,0.45,0.28,0.05,0.75,0.30,0.25,0.55,0.60],
+  embed:[0.45,0.50,0.40,0.30,0.97,0.88,0.08,0.25,0.30,0.35,0.32,0.20],
+  python:[0.10,0.12,0.05,0.08,0.10,0.08,0.97,0.18,0.08,0.08,0.10,0.08],
+  index:[0.38,0.30,0.60,0.92,0.40,0.20,0.12,0.45,0.25,0.20,0.75,0.30],
+};
+function bm25(doc,q){const w=q.toLowerCase().split(/\W+/);let s=0;w.forEach(ww=>{if(doc.keywords.includes(ww))s+=1/(1+doc.keywords.length*0.05);});return Math.min(0.99,s);}
+function renderPlayground(){
+  const qid=document.getElementById('q-select').value;
+  const mode=document.getElementById('q-mode').value;
+  const topk=parseInt(document.getElementById('q-topk').value);
+  document.getElementById('q-topk-v').textContent=topk;
+  const qText=document.getElementById('q-select').options[document.getElementById('q-select').selectedIndex].text;
+  const sem=QUERY_SEMANTIC[qid]||CORPUS.map(()=>0.5);
+  const kw=CORPUS.map(d=>bm25(d,qText));
+  let ranked;
+  if(mode==='semantic'){ranked=CORPUS.map((d,i)=>({...d,score:sem[i]})).sort((a,b)=>b.score-a.score);}
+  else if(mode==='keyword'){ranked=CORPUS.map((d,i)=>({...d,score:kw[i]})).sort((a,b)=>b.score-a.score);}
+  else{
+    const k2=60,sr=[...sem.map((s,i)=>({i,s})).sort((a,b)=>b.s-a.s)],kr=[...kw.map((s,i)=>({i,s})).sort((a,b)=>b.s-a.s)];
+    const rrf=CORPUS.map(()=>0);
+    sr.forEach((x,r)=>{rrf[x.i]+=1/(r+k2);});kr.forEach((x,r)=>{rrf[x.i]+=1/(r+k2);});
+    ranked=CORPUS.map((d,i)=>({...d,score:rrf[i]})).sort((a,b)=>b.score-a.score);
+  }
+  const shown=ranked.slice(0,topk);const mx=shown[0]?.score||1;
+  const cols=['#C84B31','#B8862F','#1E6E6E','#4A6B3A','#6B4FA8','#8A3060','#1A5A8A','#7A6A20'];
+  document.getElementById('q-results').innerHTML=shown.map((d,i)=>`
+    <div style="padding:12px 16px;border:1px solid var(--border);border-radius:8px;margin-bottom:8px;${i===0?'border-color:#C84B31;':''}" >
+      <div style="display:flex;align-items:baseline;justify-content:space-between;margin-bottom:6px;">
+        <span style="font-size:12px;font-family:var(--mono);color:var(--ink-soft);">#${i+1}</span>
+        <span style="font-size:11px;font-family:var(--mono);color:${i===0?'#C84B31':'var(--ink-muted)'};">${(d.score*100).toFixed(mode==='hybrid'?1:0)}${mode==='hybrid'?' RRF':'%'}</span>
+      </div>
+      <div style="font-size:13.5px;color:var(--ink);margin-bottom:8px;">${d.text}</div>
+      <div style="height:4px;background:var(--border);border-radius:2px;"><div style="width:${Math.round(d.score/mx*100)}%;height:100%;background:${cols[i%cols.length]};border-radius:2px;transition:width .3s;"></div></div>
+    </div>`).join('');
+  const info={semantic:'Ranked by cosine similarity. Paraphrases match; exact terms may not.',keyword:'Ranked by BM25 keyword overlap. Exact and partial word matches. Semantic meaning ignored.',hybrid:'Reciprocal Rank Fusion of semantic + keyword ranks. Results appearing in both lists bubble up.'};
+  document.getElementById('q-info').innerHTML=`<strong>${mode.charAt(0).toUpperCase()+mode.slice(1)}:</strong> ${info[mode]}`;
+}
+['q-select','q-mode','q-topk'].forEach(id=>{
+  document.getElementById(id).addEventListener('change',renderPlayground);
+  document.getElementById(id).addEventListener('input',renderPlayground);
+});
+renderPlayground();
+
+/* ════════════════════════════════════════
+   RRF FUSION VISUALIZATION
+════════════════════════════════════════ */
+const RRF_DOCS=['A','B','C','D','E','F','G'];
+const RRF_COLORS=['#C84B31','#6B4FA8','#1E6E6E','#B8862F','#4A6B3A','#8A3060','#1A5A8A'];
+let rrfSemOrder=[0,2,4,1,3,5,6];
+let rrfKwOrder=[2,4,0,5,1,6,3];
+
+function rrfScore(semRank,kwRank,k=60){return(1/(semRank+1+k))+(1/(kwRank+1+k));}
+function computeRRF(){
+  const scores=RRF_DOCS.map((_,i)=>{
+    const sr=rrfSemOrder.indexOf(i);const kr=rrfKwOrder.indexOf(i);
+    return{i,score:rrfScore(sr,kr)};
+  });
+  return scores.sort((a,b)=>b.score-a.score).map(x=>x.i);
+}
+
+function renderRankList(containerId, order, draggable){
+  const el=document.getElementById(containerId);
+  el.innerHTML=order.map((idx,rank)=>`
+    <div class="rank-item" data-idx="${idx}" data-rank="${rank}" ${draggable?`draggable="true"`:''}
+         style="cursor:${draggable?'grab':'default'};${rank===0?'border-color:#C84B31;background:rgba(200,75,49,0.06)':rank===1?'border-color:var(--teal,#1E6E6E);background:rgba(30,110,110,0.04)':''}">
+      <span class="rank-num">#${rank+1}</span>
+      <span style="font-weight:600;font-family:var(--mono);min-width:20px;color:${RRF_COLORS[idx]};">${RRF_DOCS[idx]}</span>
+      <div class="rank-bar"><div class="rank-fill" style="width:${Math.round((7-rank)/7*100)}%;background:${RRF_COLORS[idx]};"></div></div>
+    </div>`).join('');
+  if(draggable){setupDrag(el,containerId);}
+}
+
+function renderRRFOut(){
+  const out=computeRRF();
+  const el=document.getElementById('rrf-out');
+  el.innerHTML=out.map((idx,rank)=>`
+    <div class="rank-item" style="${rank<2?'border-color:var(--accent2,#B8862F);':rank<3?'border-color:var(--teal,#1E6E6E);':''}">
+      <span class="rank-num">#${rank+1}</span>
+      <span style="font-weight:600;font-family:var(--mono);min-width:20px;color:${RRF_COLORS[idx]};">${RRF_DOCS[idx]}</span>
+      <div class="rank-bar"><div class="rank-fill" style="width:${Math.round((7-rank)/7*100)}%;background:${RRF_COLORS[idx]};"></div></div>
+    </div>`).join('');
+}
+
+function setupDrag(container, listId){
+  let dragging=null;
+  container.querySelectorAll('.rank-item').forEach(item=>{
+    item.addEventListener('dragstart',e=>{dragging=item;e.dataTransfer.effectAllowed='move';});
+    item.addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropEffect='move';});
+    item.addEventListener('drop',e=>{
+      e.preventDefault();
+      if(dragging===item)return;
+      const items=[...container.querySelectorAll('.rank-item')];
+      const fromIdx=parseInt(dragging.dataset.rank);
+      const toIdx=parseInt(item.dataset.rank);
+      const order=listId==='rrf-sem'?rrfSemOrder:rrfKwOrder;
+      const [moved]=order.splice(fromIdx,1);order.splice(toIdx,0,moved);
+      renderAll();
+    });
+  });
+}
+
+function renderAll(){
+  renderRankList('rrf-sem',rrfSemOrder,true);
+  renderRankList('rrf-kw',rrfKwOrder,true);
+  renderRRFOut();
+}
+renderAll();
+
+/* ════════════════════════════════════════
+   TOP-K vs THRESHOLD CANVAS
+════════════════════════════════════════ */
+const TKC=document.getElementById('topk-canvas');
+const TKCTX=TKC.getContext('2d');
+const TW=680,TH=220;
+const SCORES=[0.92,0.87,0.81,0.76,0.71,0.64,0.55,0.43,0.31,0.18,0.11,0.07];
+const TC_LABELS=['A','B','C','D','E','F','G','H','I','J','K','L'];
+const TC_COLORS=['#C84B31','#B8862F','#1E6E6E','#4A6B3A','#6B4FA8','#8A3060','#1A5A8A','#7A6A20','#5A5A5A','#3A3A3A','#9A9A9A','#BABABA'];
+
+function drawTopK(){
+  TKCTX.fillStyle=bgCode();TKCTX.fillRect(0,0,TW,TH);
+  const k=parseInt(document.getElementById('tk-k').value);
+  const thresh=parseInt(document.getElementById('tk-thresh').value)/100;
+  document.getElementById('tk-k-v').textContent=k;
+  document.getElementById('tk-thresh-v').textContent=thresh.toFixed(2);
+  const n=SCORES.length;
+  const barW=Math.floor((TW-80)/(n*1.4));
+  const startX=40;
+  const maxH=TH-80;
+  let countT=0;let overlapCount=0;
+  SCORES.forEach((s,i)=>{
+    const x=startX+i*(barW+14);const h=Math.round(s*maxH);const y=TH-40-h;
+    const inK=i<k;const inT=s>=thresh;
+    if(inT)countT++;if(inK&&inT)overlapCount++;
+    const col=TC_COLORS[i];
+    TKCTX.globalAlpha=(inK||inT)?1:0.25;
+    TKCTX.fillStyle=col;
+    TKCTX.fillRect(x,y,barW,h);
+    if(inK){
+      TKCTX.strokeStyle=ink();TKCTX.lineWidth=2;TKCTX.setLineDash([]);
+      TKCTX.strokeRect(x-1,y-1,barW+2,h+2);
+    }
+    if(inT&&!inK){
+      TKCTX.strokeStyle='#1E6E6E';TKCTX.lineWidth=2;TKCTX.setLineDash([3,3]);
+      TKCTX.strokeRect(x-1,y-1,barW+2,h+2);TKCTX.setLineDash([]);
+    }
+    TKCTX.globalAlpha=1;
+    TKCTX.fillStyle=inkMuted();TKCTX.font='11px "Geist Mono",monospace';
+    TKCTX.textAlign='center';TKCTX.fillText(TC_LABELS[i],x+barW/2,TH-22);
+    TKCTX.fillStyle=inkMuted();TKCTX.font='10px "Geist Mono",monospace';
+    TKCTX.fillText(Math.round(s*100)+'%',x+barW/2,y-5);
+    TKCTX.textAlign='left';
+  });
+  // threshold line
+  const ty=TH-40-thresh*maxH;
+  TKCTX.strokeStyle='#1E6E6E';TKCTX.lineWidth=1.5;TKCTX.setLineDash([4,3]);
+  TKCTX.beginPath();TKCTX.moveTo(36,ty);TKCTX.lineTo(TW-10,ty);TKCTX.stroke();TKCTX.setLineDash([]);
+  TKCTX.fillStyle='#1E6E6E';TKCTX.font='11px "Geist Mono",monospace';
+  TKCTX.fillText('threshold '+thresh.toFixed(2),TW-105,ty-5);
+  // top-k bracket
+  const kx=startX+k*(barW+14)-7;
+  TKCTX.strokeStyle=ink();TKCTX.lineWidth=1.5;TKCTX.setLineDash([]);
+  TKCTX.beginPath();TKCTX.moveTo(kx,20);TKCTX.lineTo(kx,TH-40);TKCTX.stroke();
+  TKCTX.fillStyle=ink();TKCTX.font='11px "Geist Mono",monospace';
+  TKCTX.fillText('top-'+k+' cutoff',kx+4,30);
+  // legend
+  TKCTX.fillStyle=ink();TKCTX.fillRect(36,8,10,10);TKCTX.fillStyle=inkMuted();TKCTX.font='10px "Geist",sans-serif';TKCTX.fillText('top-k keeps',50,18);
+  TKCTX.strokeStyle='#1E6E6E';TKCTX.lineWidth=2;TKCTX.setLineDash([3,3]);TKCTX.strokeRect(130,8,10,10);TKCTX.setLineDash([]);
+  TKCTX.fillStyle=inkMuted();TKCTX.fillText('threshold keeps',144,18);
+  document.getElementById('tk-count-k').textContent=k;
+  document.getElementById('tk-count-t').textContent=countT;
+  document.getElementById('tk-overlap').textContent=overlapCount+'/'+Math.max(k,countT);
+}
+document.getElementById('tk-k').addEventListener('input',drawTopK);
+document.getElementById('tk-thresh').addEventListener('input',drawTopK);
+drawTopK();
+
+/* ════════════════════════════════════════
+   MMR DEMO
+════════════════════════════════════════ */
+const MMR_PTS_SEED=seeded(77);
+let mmrPts=[],mmrQuery={x:0.5,y:0.5};
+function buildMMRPts(){
+  mmrPts=[];
+  const centers=[[0.2,0.2],[0.22,0.28],[0.25,0.22],[0.7,0.2],[0.72,0.25],[0.7,0.72],[0.72,0.68],[0.3,0.7],[0.28,0.72],[0.5,0.5],[0.52,0.48]];
+  centers.forEach((c,ci)=>{const a=MMR_PTS_SEED()*Math.PI*2;const d=MMR_PTS_SEED()*0.06;mmrPts.push({x:Math.max(.05,Math.min(.95,c[0]+Math.cos(a)*d)),y:Math.max(.05,Math.min(.95,c[1]+Math.sin(a)*d)),cluster:Math.floor(ci/3)});});
+  for(let i=0;i<8;i++){mmrPts.push({x:0.1+MMR_PTS_SEED()*0.8,y:0.1+MMR_PTS_SEED()*0.8,cluster:-1});}
+}
+buildMMRPts();
+
+function cosSim2D(a,b){const dot=a.x*b.x+a.y*b.y;const la=Math.hypot(a.x,a.y),lb=Math.hypot(b.x,b.y);return dot/(la*lb+1e-9);}
+function dist2D(a,b){return Math.hypot(a.x-b.x,a.y-b.y);}
+
+function selectTopK(pts,q,k){return [...pts].sort((a,b)=>dist2D(a,q)-dist2D(b,q)).slice(0,k);}
+
+function selectMMR(pts,q,k,lambda){
+  const selected=[];const remaining=[...pts];
+  for(let i=0;i<k&&remaining.length;i++){
+    let best=null,bestScore=-Infinity;
+    remaining.forEach(p=>{
+      const rel=1-dist2D(p,q);
+      const maxSim=selected.length?Math.max(...selected.map(s=>1-dist2D(p,s))):0;
+      const score=lambda*rel-(1-lambda)*maxSim;
+      if(score>bestScore){bestScore=score;best=p;}
+    });
+    if(!best)break;
+    selected.push(best);remaining.splice(remaining.indexOf(best),1);
+  }
+  return selected;
+}
+
+function drawMMRCanvas(canvasId,selectedPts){
+  const c=document.getElementById(canvasId);
+  const ctx=c.getContext('2d');
+  const W=c.width,H=c.height;
+  ctx.fillStyle=bgCode();ctx.fillRect(0,0,W,H);
+  const CLUSTER_COLS=['#C84B31','#1E6E6E','#B8862F','#6B4FA8'];
+  const selectedSet=new Set(selectedPts.map(p=>mmrPts.indexOf(p)));
+  mmrPts.forEach((p,i)=>{
+    const px=p.x*W,py=p.y*H;
+    const col=p.cluster>=0?CLUSTER_COLS[p.cluster%CLUSTER_COLS.length]:inkMuted();
+    const sel=selectedSet.has(i);
+    if(sel){
+      // draw line to query
+      ctx.beginPath();ctx.moveTo(mmrQuery.x*W,mmrQuery.y*H);ctx.lineTo(px,py);
+      ctx.strokeStyle='rgba(200,75,49,0.3)';ctx.lineWidth=1;ctx.stroke();
+    }
+    ctx.beginPath();ctx.arc(px,py,sel?8:4,0,Math.PI*2);
+    ctx.fillStyle=sel?'#C84B31':col;ctx.globalAlpha=sel?1:0.4;ctx.fill();
+    if(sel){ctx.strokeStyle='white';ctx.lineWidth=2;ctx.stroke();}
+    ctx.globalAlpha=1;
+    if(sel){
+      const rank=selectedPts.indexOf(p);
+      ctx.fillStyle=ink();ctx.font='bold 11px "Geist Mono",monospace';
+      ctx.textAlign='center';ctx.fillText('#'+(rank+1),px,py-12);ctx.textAlign='left';
+    }
+  });
+  // query point
+  const qx=mmrQuery.x*W,qy=mmrQuery.y*H;
+  ctx.beginPath();ctx.arc(qx,qy,10,0,Math.PI*2);
+  ctx.fillStyle='#B8862F';ctx.fill();
+  ctx.strokeStyle='white';ctx.lineWidth=2.5;ctx.stroke();
+  // star shape
+  ctx.fillStyle='white';ctx.font='bold 11px sans-serif';
+  ctx.textAlign='center';ctx.fillText('Q',qx,qy+4);ctx.textAlign='left';
+}
+
+function renderMMR(){
+  const k=parseInt(document.getElementById('mmr-k').value);
+  const lambda=parseInt(document.getElementById('mmr-lambda').value)/100;
+  document.getElementById('mmr-k-v').textContent=k;
+  document.getElementById('mmr-lambda-v').textContent=lambda.toFixed(2);
+  const topkSel=selectTopK(mmrPts,mmrQuery,k);
+  const mmrSel=selectMMR(mmrPts,mmrQuery,k,lambda);
+  drawMMRCanvas('mmr-topk',topkSel);
+  drawMMRCanvas('mmr-mmr',mmrSel);
+}
+
+// Sync clicks on both MMR canvases
+['mmr-topk','mmr-mmr'].forEach(id=>{
+  document.getElementById(id).addEventListener('click',e=>{
+    const c=document.getElementById(id);
+    const r=c.getBoundingClientRect();
+    mmrQuery={x:(e.clientX-r.left)/c.offsetWidth,y:(e.clientY-r.top)/c.offsetHeight};
+    renderMMR();
+  });
+});
+document.getElementById('mmr-k').addEventListener('input',renderMMR);
+document.getElementById('mmr-lambda').addEventListener('input',renderMMR);
+renderMMR();
+
+/* ════════════════════════════════════════
+   BI vs CROSS ENCODER CANVAS
+════════════════════════════════════════ */
+const ENC=document.getElementById('enc-canvas');
+const ENCTX=ENC.getContext('2d');
+const EW=680,EH=320;
+
+function drawEncoderDiagram(){
+  ENCTX.fillStyle=bgCode();ENCTX.fillRect(0,0,EW,EH);
+  const dark=isDark();
+  function box(x,y,w,h,fill,stroke,label,sub){
+    ENCTX.fillStyle=fill;ENCTX.strokeStyle=stroke;ENCTX.lineWidth=1;
+    ENCTX.beginPath();ENCTX.roundRect(x,y,w,h,6);ENCTX.fill();ENCTX.stroke();
+    ENCTX.fillStyle=dark?'#E8E6E1':'#1A1814';ENCTX.font='bold 12px "Geist",sans-serif';
+    ENCTX.textAlign='center';ENCTX.fillText(label,x+w/2,y+h/2-6);
+    if(sub){ENCTX.fillStyle=dark?'#9A9690':'#6A6460';ENCTX.font='10px "Geist",sans-serif';ENCTX.fillText(sub,x+w/2,y+h/2+8);}
+    ENCTX.textAlign='left';
+  }
+  function arrow(x1,y1,x2,y2){
+    ENCTX.strokeStyle=dark?'#5A5652':'#9A9690';ENCTX.lineWidth=1.5;
+    ENCTX.beginPath();ENCTX.moveTo(x1,y1);ENCTX.lineTo(x2,y2);
+    const angle=Math.atan2(y2-y1,x2-x1);
+    ENCTX.lineTo(x2-8*Math.cos(angle-0.4),y2-8*Math.sin(angle-0.4));
+    ENCTX.moveTo(x2,y2);
+    ENCTX.lineTo(x2-8*Math.cos(angle+0.4),y2-8*Math.sin(angle+0.4));
+    ENCTX.stroke();
+  }
+  function label(x,y,txt,col){
+    ENCTX.fillStyle=col||inkMuted();ENCTX.font='11px "Geist Mono",monospace';
+    ENCTX.textAlign='center';ENCTX.fillText(txt,x,y);ENCTX.textAlign='left';
+  }
+
+  // ── Left half: BI-ENCODER ──
+  const lx=30;
+  label(lx+140,22,'Bi-encoder','#1E6E6E');
+  box(lx,36,120,40,'#E1F5EE','#2C7A7A','Query','embed independently');
+  box(lx,100,120,40,'#E1F5EE','#2C7A7A','Document','embed independently');
+  box(lx+160,56,100,44,dark?'#1E3A3A':'#D0EDE8','#2C7A7A','Vector','[0.1, 0.3...]');
+  box(lx+160,118,100,44,dark?'#1E3A3A':'#D0EDE8','#2C7A7A','Vector','[0.2, 0.1...]');
+  arrow(lx+120,56,lx+160,68);arrow(lx+120,120,lx+160,130);
+  // cosine
+  box(lx+285,82,100,44,dark?'#263A36':'#BEE5DA','#1E6E6E','Cosine','similarity');
+  arrow(lx+260,72,lx+285,97);arrow(lx+260,136,lx+285,107);
+  label(lx+145+155,158,'Pre-computed vectors — fast!','#1E6E6E');
+
+  // ── Divider ──
+  ENCTX.strokeStyle=borderC();ENCTX.lineWidth=1;ENCTX.setLineDash([4,4]);
+  ENCTX.beginPath();ENCTX.moveTo(EW/2,10);ENCTX.lineTo(EW/2,EH-10);ENCTX.stroke();ENCTX.setLineDash([]);
+
+  // ── Right half: CROSS-ENCODER ──
+  const rx=EW/2+20;
+  label(rx+130,22,'Cross-encoder','#C84B31');
+  // Combined input box
+  box(rx,36,180,90,dark?'#3A1C1A':'#FAEEDD','#C84B31','[Query + Document]','fed together');
+  // Attention lines inside
+  for(let i=0;i<5;i++){
+    const y1=56+i*10;
+    for(let j=0;j<5;j++){
+      const y2=56+j*10;
+      if(i!==j){
+        ENCTX.strokeStyle=dark?'rgba(200,75,49,0.2)':'rgba(200,75,49,0.15)';ENCTX.lineWidth=0.6;
+        ENCTX.beginPath();ENCTX.moveTo(rx+50+i*12,y1);ENCTX.lineTo(rx+50+j*12,y2+10);ENCTX.stroke();
+      }
+    }
+  }
+  ENCTX.fillStyle='rgba(200,75,49,0.5)';ENCTX.font='9px "Geist",sans-serif';
+  ENCTX.textAlign='center';ENCTX.fillText('full cross-attention',rx+90,y=108);ENCTX.textAlign='left';
+  // Transformer block
+  box(rx+200,56,110,52,dark?'#3A2818':'#FAEEDD','#B8862F','Transformer','scores jointly');
+  arrow(rx+180,80,rx+200,82);
+  // Score
+  box(rx+200,140,110,44,dark?'#3A3818':'#FFF5D0','#B8862F','Score: 0.94','relevance');
+  arrow(rx+255,108,rx+255,140);
+  label(rx+130,EH-10,'Must run at query time — slow but precise','#C84B31');
+}
+drawEncoderDiagram();
+
+/* ════════════════════════════════════════
+   PIPELINE CANVAS
+════════════════════════════════════════ */
+const PC=document.getElementById('pipeline-canvas');
+const PCTX=PC.getContext('2d');
+function drawPipeline(){
+  PCTX.fillStyle=bgCode();PCTX.fillRect(0,0,680,120);
+  const stages=[
+    {label:'Query',sub:'user question',col:'#6B4FA8',fill:isDark()?'#2A1F3A':'#EBE5F7'},
+    {label:'Bi-encoder',sub:'retrieve top-50',col:'#1E6E6E',fill:isDark()?'#0F2A2A':'#E1F5EE'},
+    {label:'Cross-encoder',sub:'rerank → top-5',col:'#B8862F',fill:isDark()?'#2A1E0F':'#FAEEDA'},
+    {label:'LLM',sub:'generate answer',col:'#4A6B3A',fill:isDark()?'#1A2A14':'#E8F0E0'},
+  ];
+  const boxW=130,boxH=60,startX=30,y=30,gap=36;
+  stages.forEach((s,i)=>{
+    const x=startX+i*(boxW+gap);
+    PCTX.fillStyle=s.fill;PCTX.strokeStyle=s.col;PCTX.lineWidth=1;
+    PCTX.beginPath();PCTX.roundRect(x,y,boxW,boxH,6);PCTX.fill();PCTX.stroke();
+    PCTX.fillStyle=isDark()?'#E8E6E1':'#1A1814';PCTX.font='bold 13px "Geist",sans-serif';
+    PCTX.textAlign='center';PCTX.fillText(s.label,x+boxW/2,y+boxH/2-4);
+    PCTX.fillStyle=isDark()?'#9A9690':'#6A6460';PCTX.font='10px "Geist",sans-serif';
+    PCTX.fillText(s.sub,x+boxW/2,y+boxH/2+12);PCTX.textAlign='left';
+    if(i<stages.length-1){
+      const ax=x+boxW,ay=y+boxH/2;
+      PCTX.strokeStyle=isDark()?'#5A5652':'#9A9690';PCTX.lineWidth=1.5;
+      PCTX.beginPath();PCTX.moveTo(ax,ay);PCTX.lineTo(ax+gap-2,ay);
+      PCTX.lineTo(ax+gap-8,ay-5);PCTX.moveTo(ax+gap-2,ay);PCTX.lineTo(ax+gap-8,ay+5);
+      PCTX.stroke();
+      const labels=['embed','~2ms ANN','~200ms rerank'];
+      PCTX.fillStyle=isDark()?'#6F6B62':'#8A8680';PCTX.font='9px "Geist Mono",monospace';
+      PCTX.textAlign='center';PCTX.fillText(labels[i],ax+gap/2,ay-8);PCTX.textAlign='left';
+    }
+  });
+}
+drawPipeline();
+
+/* ════════════════════════════════════════
+   RERANKING BEFORE/AFTER
+════════════════════════════════════════ */
+const RERANK_DOCS=[
+  {label:'Result A',color:'#C84B31'},
+  {label:'Result B',color:'#6B4FA8'},
+  {label:'Result C',color:'#1E6E6E'},
+  {label:'Result D',color:'#B8862F'},
+  {label:'Result E',color:'#4A6B3A'},
+  {label:'Result F',color:'#8A3060'},
+];
+let rrBefore=[0,1,2,3,4,5];
+const SHUFFLES=[
+  [2,0,3,1,5,4],
+  [1,3,0,4,2,5],
+  [3,1,4,0,5,2],
+  [0,2,5,1,3,4],
+];
+let shuffleIdx=0;
+let rrAfter=SHUFFLES[0];
+
+function renderRerankLists(){
+  const itemH=42,gap=4;
+  const total=rrBefore.length*(itemH+gap);
+  function makeList(ids,highlight){
+    return ids.map((idx,rank)=>`
+      <div class="rank-item" style="height:${itemH}px;${rank<3&&highlight?`border-color:${RERANK_DOCS[idx].color};`:''}">
+        <span class="rank-num" style="font-weight:600;">#${rank+1}</span>
+        <span style="flex:1;font-size:13px;color:var(--ink);">${RERANK_DOCS[idx].label}</span>
+        <span style="font-family:var(--mono);font-size:11px;min-width:28px;text-align:right;color:${RERANK_DOCS[idx].color};">●</span>
+      </div>`).join('');
+  }
+  document.getElementById('rerank-before').innerHTML=makeList(rrBefore,false);
+  document.getElementById('rerank-after').innerHTML=makeList(rrAfter,true);
+  // arrows
+  const ac=document.getElementById('rerank-arrows');
+  const actx=ac.getContext('2d');
+  const AH=total+4;ac.height=AH;ac.style.height=AH+'px';
+  actx.clearRect(0,0,40,AH);
+  rrAfter.forEach((idx,afterRank)=>{
+    const beforeRank=rrBefore.indexOf(idx);
+    const y1=beforeRank*(itemH+gap)+itemH/2+2;
+    const y2=afterRank*(itemH+gap)+itemH/2+2;
+    const moved=afterRank-beforeRank;
+    const col=moved<0?'#2E7D4F':moved>0?'#C84B31':'#8A8680';
+    actx.strokeStyle=col;actx.lineWidth=1.5;
+    actx.beginPath();actx.moveTo(2,y1);actx.bezierCurveTo(20,y1,20,y2,38,y2);actx.stroke();
+    if(Math.abs(moved)>0){
+      actx.fillStyle=col;actx.font='bold 10px sans-serif';actx.textAlign='center';
+      actx.fillText(moved<0?'▲':'▼',20,(y1+y2)/2+3);actx.textAlign='left';
+    }
+  });
+}
+document.getElementById('rerank-shuffle').addEventListener('click',()=>{
+  shuffleIdx=(shuffleIdx+1)%SHUFFLES.length;
+  rrAfter=SHUFFLES[shuffleIdx];renderRerankLists();
+});
+renderRerankLists();
+
+/* ════════════════════════════════════════
+   KV CACHE CANVAS
+════════════════════════════════════════ */
+const KV=document.getElementById('kv-canvas');
+const KVCTX=KV.getContext('2d');
+function drawKVCache(){
+  KVCTX.fillStyle=bgCode();KVCTX.fillRect(0,0,680,260);
+  const dark=isDark();
+  const sections=[
+    {label:'System prompt',tokens:6,cached:true,y:30},
+    {label:'Retrieved chunk 1',tokens:12,cached:true,y:80},
+    {label:'Retrieved chunk 2',tokens:10,cached:true,y:130},
+    {label:'User question',tokens:5,cached:false,y:180},
+    {label:'Model answer (generating...)',tokens:8,cached:false,generating:true,y:215},
+  ];
+  const tokW=34,tokH=28,tokGap=4,startX=30,labelW=170;
+  sections.forEach(s=>{
+    KVCTX.fillStyle=inkMuted();KVCTX.font='11px "Geist",sans-serif';
+    KVCTX.fillText(s.label,startX,s.y+19);
+    let x=startX+labelW;
+    for(let i=0;i<s.tokens;i++){
+      const generating=s.generating&&i>5;
+      KVCTX.fillStyle=generating?(dark?'#2A2825':'#E5E1D8'):s.cached?(dark?'#0F2A2A':'#E1F5EE'):(dark?'#2A1E0F':'#FAEEDA');
+      KVCTX.strokeStyle=generating?borderC():s.cached?'#2C7A7A':'#B8862F';
+      KVCTX.lineWidth=0.8;
+      KVCTX.beginPath();KVCTX.roundRect(x,s.y,tokW,tokH,3);KVCTX.fill();KVCTX.stroke();
+      KVCTX.fillStyle=generating?inkMuted():s.cached?(dark?'#5DCAA5':'#085041'):(dark?'#FAC775':'#633806');
+      KVCTX.font=generating?'7px "Geist Mono",monospace':'9px "Geist Mono",monospace';
+      KVCTX.textAlign='center';
+      KVCTX.fillText(generating?'...':'KV',x+tokW/2,s.y+tokH/2+3);
+      KVCTX.textAlign='left';
+      x+=tokW+tokGap;
+    }
+    // cost indicator
+    const totalW=s.tokens*(tokW+tokGap);
+    KVCTX.fillStyle=s.cached?(dark?'#5DCAA5':'#0F6E56'):(dark?'#FAC775':'#7A4F10');
+    KVCTX.font='10px "Geist Mono",monospace';
+    KVCTX.fillText(s.cached?'cached ✓':'new cost →',startX+labelW+totalW+8,s.y+18);
+  });
+  // bracket for cached region
+  KVCTX.strokeStyle=dark?'#2C7A7A':'#1E6E6E';KVCTX.lineWidth=1.5;KVCTX.setLineDash([]);
+  KVCTX.beginPath();KVCTX.moveTo(16,28);KVCTX.lineTo(16,158);KVCTX.stroke();
+  KVCTX.beginPath();KVCTX.moveTo(12,28);KVCTX.lineTo(20,28);KVCTX.stroke();
+  KVCTX.beginPath();KVCTX.moveTo(12,158);KVCTX.lineTo(20,158);KVCTX.stroke();
+  KVCTX.fillStyle=dark?'#2C7A7A':'#1E6E6E';KVCTX.font='9px "Geist Mono",monospace';
+  KVCTX.save();KVCTX.translate(10,93);KVCTX.rotate(-Math.PI/2);KVCTX.textAlign='center';
+  KVCTX.fillText('CACHED',0,0);KVCTX.restore();KVCTX.textAlign='left';
+}
+drawKVCache();
+</script>
+</body>
+</html>

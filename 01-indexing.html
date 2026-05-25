@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>01 · Indexing — RAG Learning Lab</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;1,9..144,400;1,9..144,500&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="topnav-inner">
+    <a href="index.html" class="brand">rag<span class="brand-dot">.</span>lab</a>
+    <div class="nav-links">
+      <a href="index.html" class="nav-link">Overview</a>
+      <a href="01-indexing.html" class="nav-link active">Indexing</a>
+      <a href="02-chunking.html" class="nav-link">Chunking</a>
+      <a href="03-embedding.html" class="nav-link">Embedding</a>
+      <a href="04-vector-databases.html" class="nav-link">Vector DBs</a>
+      <a href="05-querying.html" class="nav-link">Querying</a>
+      <a href="06-advanced-rag.html" class="nav-link">Advanced</a>
+      <a href="07-evaluation.html" class="nav-link">Evaluation</a>
+    </div>
+  </div>
+</nav>
+
+<div class="container-narrow">
+
+  <div class="section-eyebrow">Stage 01 of 05</div>
+  <h1>Indexing &amp; document loading</h1>
+  <p class="hero-lead" style="font-size: 18px; margin-top: 8px;">
+    Before you can search anything, you have to read it. Indexing is the unglamorous first step where you extract text from whatever format your knowledge lives in — and screwing this up poisons every step that follows.
+  </p>
+
+  <div class="toc">
+    <div class="toc-title">In this section</div>
+    <ul>
+      <li><a href="#what">What "indexing" actually means in RAG</a></li>
+      <li><a href="#sources">The eight source types you'll meet</a></li>
+      <li><a href="#tools">Tool comparison — what to use when</a></li>
+      <li><a href="#playground">Interactive: pick a source, see the output</a></li>
+      <li><a href="#pitfalls">Common mistakes</a></li>
+      <li><a href="#code">Code recipes</a></li>
+    </ul>
+  </div>
+
+  <h2 id="what">What "indexing" actually means in RAG</h2>
+  <p>
+    In a traditional database, "indexing" means building a structure that makes lookups fast (B-trees, hash maps). In RAG, "indexing" usually refers to the whole ahead-of-time pipeline — load, chunk, embed, store. On this page we focus on the first part: <strong>loading raw text out of whatever messy format your data lives in</strong>.
+  </p>
+  <p>
+    The output of this stage is always the same: a list of strings (with optional metadata like source, page number, author). Everything downstream — chunking, embedding, retrieval — operates on plain text. So your job here is just: get clean text out, with as little garbage as possible.
+  </p>
+
+  <div class="callout">
+    <strong>The unglamorous truth.</strong> 60% of RAG failures are document-loading failures. A PDF with two columns extracted as a single jumbled stream, an HTML page with the navigation menu treated as content, a code file with stripped indentation — garbage in, garbage out. Spend time here.
+  </div>
+
+  <h2 id="sources">The eight source types you'll meet</h2>
+
+  <h3>PDF documents</h3>
+  <p>The most common and the most annoying. PDFs are a print format, not a data format — they describe where ink goes on a page, not what the text "means". Multi-column layouts, scanned images, embedded tables, footnotes — every PDF is a small disaster.</p>
+  <div class="proscons">
+    <div class="pros">
+      <h4>Recommended libraries</h4>
+      <ul>
+        <li><code>PyMuPDF</code> (fitz) — fastest, good text extraction</li>
+        <li><code>pdfplumber</code> — best for tables</li>
+        <li><code>Unstructured</code> — handles complex layouts</li>
+        <li><code>LlamaParse</code> — API, great for messy PDFs</li>
+      </ul>
+    </div>
+    <div class="cons">
+      <h4>What goes wrong</h4>
+      <ul>
+        <li>Scanned PDFs need OCR (Tesseract, EasyOCR)</li>
+        <li>Two-column layouts often interleave</li>
+        <li>Tables flatten into nonsense</li>
+        <li>Headers/footers repeat on every page</li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>HTML / web pages</h3>
+  <p>The browser renders a page beautifully. The raw HTML is a tag soup of navigation, ads, scripts, and the actual content. Your job: extract only the article body.</p>
+  <div class="proscons">
+    <div class="pros">
+      <h4>Recommended libraries</h4>
+      <ul>
+        <li><code>Trafilatura</code> — best content extraction</li>
+        <li><code>BeautifulSoup</code> — manual but flexible</li>
+        <li><code>Playwright</code> — for JavaScript-rendered pages</li>
+        <li><code>Readability</code> (Mozilla's algorithm port)</li>
+      </ul>
+    </div>
+    <div class="cons">
+      <h4>What goes wrong</h4>
+      <ul>
+        <li>Boilerplate (nav, footer, ads) contaminates content</li>
+        <li>JavaScript-rendered SPAs need headless browser</li>
+        <li>Paywalls and rate limiting</li>
+        <li>Inconsistent structure across sites</li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>Markdown / plain text</h3>
+  <p>The easy case. Already structured, already clean. The only consideration is whether to preserve markdown formatting (helpful — headers signal section boundaries for chunking) or strip it (cleaner embeddings).</p>
+  <div class="proscons">
+    <div class="pros">
+      <h4>Notes</h4>
+      <ul>
+        <li>Use <code>MarkdownTextSplitter</code> to chunk on headers</li>
+        <li>Keep headers in chunks for context</li>
+        <li>Trivial to parse with built-in <code>open()</code></li>
+      </ul>
+    </div>
+    <div class="cons">
+      <h4>Watch out for</h4>
+      <ul>
+        <li>Code blocks shouldn't be chunked mid-block</li>
+        <li>Tables in markdown look ugly post-embedding</li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>Source code</h3>
+  <p>Code is structured text, but not <em>natural</em> text. Indentation matters, splitting mid-function breaks comprehension, and embeddings trained on prose work surprisingly well — but code-specific embeddings work better.</p>
+  <div class="proscons">
+    <div class="pros">
+      <h4>Recommended approach</h4>
+      <ul>
+        <li>Use <code>tree-sitter</code> for AST-aware splitting</li>
+        <li>LangChain's <code>RecursiveCharacterTextSplitter.from_language()</code></li>
+        <li>Code-specific embeddings (Voyage Code, CodeBERT)</li>
+        <li>Keep imports / class context in each chunk</li>
+      </ul>
+    </div>
+    <div class="cons">
+      <h4>What goes wrong</h4>
+      <ul>
+        <li>Functions split mid-body lose context</li>
+        <li>Class methods detached from their class</li>
+        <li>Generic embeddings can't tell Python from Rust</li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>CSV &amp; tabular data</h3>
+  <p>Tables don't embed well as raw CSV. Convert rows to natural-language sentences first.</p>
+  <pre><span class="hl-com"># Bad: row as CSV string</span>
+"john,32,engineer,SF"
+
+<span class="hl-com"># Good: row as sentence</span>
+"John is a 32 year old engineer living in San Francisco."</pre>
+
+  <h3>Databases (SQL, NoSQL)</h3>
+  <p>Same principle as CSV — convert each record to a meaningful text representation. Often you also want to <em>denormalize</em> across joins so each chunk is self-contained.</p>
+
+  <h3>Images (with OCR)</h3>
+  <p>Scanned documents, screenshots, photos of whiteboards. Use <code>Tesseract</code>, <code>EasyOCR</code>, or a vision-language model (GPT-4V, Claude) for layout-aware extraction. VLMs cost more but handle complex layouts better.</p>
+
+  <h3>Audio / video</h3>
+  <p>Transcribe first with <code>Whisper</code> (free, local) or an API service. For long media, split into segments and store timestamps as metadata so retrieved chunks can link back to the moment in the audio.</p>
+
+  <h2 id="tools">Tool comparison</h2>
+  <table class="comp-table">
+    <thead><tr><th>Library</th><th>Best for</th><th>Cost</th><th>Local</th></tr></thead>
+    <tbody>
+      <tr><td>PyMuPDF</td><td>Fast PDF text extraction</td><td>Free</td><td>Yes</td></tr>
+      <tr><td>pdfplumber</td><td>PDFs with tables</td><td>Free</td><td>Yes</td></tr>
+      <tr><td>Unstructured</td><td>Mixed-format messy docs</td><td>Free / paid API</td><td>Yes</td></tr>
+      <tr><td>LlamaParse</td><td>Complex PDFs, layout preserved</td><td>Paid (free tier)</td><td>No</td></tr>
+      <tr><td>Trafilatura</td><td>Web article extraction</td><td>Free</td><td>Yes</td></tr>
+      <tr><td>BeautifulSoup</td><td>Manual HTML parsing</td><td>Free</td><td>Yes</td></tr>
+      <tr><td>Whisper</td><td>Audio transcription</td><td>Free</td><td>Yes</td></tr>
+      <tr><td>Tesseract</td><td>OCR for scanned docs</td><td>Free</td><td>Yes</td></tr>
+      <tr><td>Docling</td><td>IBM's universal doc parser</td><td>Free</td><td>Yes</td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="playground">Pick a source, see what happens</h2>
+  <p>Choose a source type below to see how loading actually works and what the output looks like.</p>
+
+  <div class="tabs" id="src-tabs">
+    <button class="tab active" data-tab="pdf">PDF</button>
+    <button class="tab" data-tab="web">Web page</button>
+    <button class="tab" data-tab="md">Markdown</button>
+    <button class="tab" data-tab="code">Code</button>
+    <button class="tab" data-tab="csv">CSV</button>
+    <button class="tab" data-tab="img">Image (OCR)</button>
+  </div>
+
+  <div class="tab-content active" data-tab="pdf">
+    <div class="panel">
+      <h4>PDF extraction with PyMuPDF</h4>
+      <p style="font-size: 14px;">Each page becomes a string. You usually want to keep page numbers as metadata so retrieved chunks can cite their source.</p>
+      <pre><span class="hl-key">import</span> fitz  <span class="hl-com"># PyMuPDF</span>
+
+doc = fitz.open(<span class="hl-str">"paper.pdf"</span>)
+chunks = []
+<span class="hl-key">for</span> page_num, page <span class="hl-key">in</span> <span class="hl-fn">enumerate</span>(doc):
+    text = page.get_text()
+    chunks.append({
+        <span class="hl-str">"text"</span>: text,
+        <span class="hl-str">"metadata"</span>: {<span class="hl-str">"source"</span>: <span class="hl-str">"paper.pdf"</span>, <span class="hl-str">"page"</span>: page_num + <span class="hl-num">1</span>}
+    })</pre>
+      <div class="callout callout-info"><strong>Tip:</strong> For PDFs with complex layout (academic papers, financial reports), use <code>Unstructured</code> or <code>LlamaParse</code> instead. PyMuPDF is fastest but can mangle multi-column layouts.</div>
+    </div>
+  </div>
+
+  <div class="tab-content" data-tab="web">
+    <div class="panel">
+      <h4>Web extraction with Trafilatura</h4>
+      <p style="font-size: 14px;">Trafilatura is purpose-built to strip nav, ads, comments, and footers. It usually beats hand-rolled BeautifulSoup.</p>
+      <pre><span class="hl-key">import</span> trafilatura
+
+html = trafilatura.fetch_url(<span class="hl-str">"https://example.com/article"</span>)
+text = trafilatura.extract(html, include_links=<span class="hl-key">False</span>, include_comments=<span class="hl-key">False</span>)
+
+<span class="hl-com"># text is now clean article body</span></pre>
+      <div class="callout callout-info"><strong>For JS-heavy sites</strong> (React, Vue SPAs), Trafilatura won't see content rendered client-side. Use <code>playwright</code> first to get rendered HTML, then pass it to Trafilatura.</div>
+    </div>
+  </div>
+
+  <div class="tab-content" data-tab="md">
+    <div class="panel">
+      <h4>Markdown — easiest case</h4>
+      <pre><span class="hl-key">from</span> pathlib <span class="hl-key">import</span> Path
+<span class="hl-key">from</span> langchain_text_splitters <span class="hl-key">import</span> MarkdownHeaderTextSplitter
+
+text = Path(<span class="hl-str">"notes.md"</span>).read_text()
+
+<span class="hl-com"># Split on headers, keep them as metadata</span>
+headers = [(<span class="hl-str">"#"</span>, <span class="hl-str">"h1"</span>), (<span class="hl-str">"##"</span>, <span class="hl-str">"h2"</span>), (<span class="hl-str">"###"</span>, <span class="hl-str">"h3"</span>)]
+splitter = MarkdownHeaderTextSplitter(headers_to_split_on=headers)
+docs = splitter.split_text(text)</pre>
+    </div>
+  </div>
+
+  <div class="tab-content" data-tab="code">
+    <div class="panel">
+      <h4>Source code with language awareness</h4>
+      <pre><span class="hl-key">from</span> langchain_text_splitters <span class="hl-key">import</span> RecursiveCharacterTextSplitter, Language
+
+py_splitter = RecursiveCharacterTextSplitter.from_language(
+    language=Language.PYTHON,
+    chunk_size=<span class="hl-num">500</span>,
+    chunk_overlap=<span class="hl-num">50</span>,
+)
+chunks = py_splitter.create_documents([source_code])</pre>
+      <p style="font-size: 14px;">LangChain ships separators for ~15 languages. For Python it splits on <code>class</code>, <code>def</code>, blank lines, in that order.</p>
+    </div>
+  </div>
+
+  <div class="tab-content" data-tab="csv">
+    <div class="panel">
+      <h4>CSV → sentences</h4>
+      <pre><span class="hl-key">import</span> pandas <span class="hl-key">as</span> pd
+
+df = pd.read_csv(<span class="hl-str">"products.csv"</span>)
+
+<span class="hl-com"># Convert each row to a natural sentence</span>
+<span class="hl-key">def</span> <span class="hl-fn">row_to_text</span>(row):
+    <span class="hl-key">return</span> <span class="hl-str">f"Product {row['name']} costs ${row['price']}. "</span> \
+           <span class="hl-str">f"Category: {row['category']}. {row['description']}"</span>
+
+chunks = [
+    {<span class="hl-str">"text"</span>: row_to_text(r), <span class="hl-str">"metadata"</span>: r.to_dict()}
+    <span class="hl-key">for</span> _, r <span class="hl-key">in</span> df.iterrows()
+]</pre>
+    </div>
+  </div>
+
+  <div class="tab-content" data-tab="img">
+    <div class="panel">
+      <h4>OCR with Tesseract (local, free)</h4>
+      <pre><span class="hl-key">import</span> pytesseract
+<span class="hl-key">from</span> PIL <span class="hl-key">import</span> Image
+
+text = pytesseract.image_to_string(Image.open(<span class="hl-str">"scan.png"</span>))</pre>
+      <p style="font-size: 14px;">For better accuracy on complex layouts (handwritten text, tables in images, screenshots), use a vision-language model API. They cost more but understand structure, not just glyphs.</p>
+    </div>
+  </div>
+
+  <h2 id="pitfalls">Common mistakes that destroy retrieval quality</h2>
+
+  <div class="callout callout-warn">
+    <strong>1. Loading without cleaning.</strong> Raw PDF text often has hyphens at line breaks ("evolu-\ntion"), page numbers mid-paragraph, repeated headers/footers. Always run a cleaning pass.
+  </div>
+
+  <div class="callout callout-warn">
+    <strong>2. Losing structure.</strong> Treating a 500-page book as one giant string and chunking it blindly throws away every signal (chapter boundaries, section headers) that would have helped retrieval. Preserve structure as metadata.
+  </div>
+
+  <div class="callout callout-warn">
+    <strong>3. No metadata.</strong> Every chunk should carry its source — filename, page, URL, section. Without it, your RAG can answer but can't cite, and you can't debug retrieval failures.
+  </div>
+
+  <div class="callout callout-warn">
+    <strong>4. Mixing languages without tagging.</strong> If your knowledge base has docs in multiple languages, store language as metadata and consider per-language indexes — embeddings cross-language but inconsistently.
+  </div>
+
+  <h2 id="code">A complete recipe</h2>
+  <p>Here's a clean indexing pipeline that handles common gotchas. Save metadata, clean text, normalize whitespace.</p>
+
+  <pre><span class="hl-key">import</span> re, fitz
+<span class="hl-key">from</span> pathlib <span class="hl-key">import</span> Path
+
+<span class="hl-key">def</span> <span class="hl-fn">clean</span>(text):
+    <span class="hl-com"># Fix hyphenated line breaks</span>
+    text = re.sub(<span class="hl-str">r'-\n'</span>, <span class="hl-str">''</span>, text)
+    <span class="hl-com"># Collapse whitespace</span>
+    text = re.sub(<span class="hl-str">r'\s+'</span>, <span class="hl-str">' '</span>, text)
+    <span class="hl-com"># Strip page-number-only lines</span>
+    text = re.sub(<span class="hl-str">r'\n\d+\n'</span>, <span class="hl-str">'\n'</span>, text)
+    <span class="hl-key">return</span> text.strip()
+
+<span class="hl-key">def</span> <span class="hl-fn">load_pdf</span>(path):
+    doc = fitz.open(path)
+    pages = []
+    <span class="hl-key">for</span> i, page <span class="hl-key">in</span> <span class="hl-fn">enumerate</span>(doc):
+        pages.append({
+            <span class="hl-str">"text"</span>: clean(page.get_text()),
+            <span class="hl-str">"metadata"</span>: {
+                <span class="hl-str">"source"</span>: Path(path).name,
+                <span class="hl-str">"page"</span>: i + <span class="hl-num">1</span>,
+                <span class="hl-str">"total_pages"</span>: <span class="hl-fn">len</span>(doc),
+            }
+        })
+    <span class="hl-key">return</span> pages
+
+<span class="hl-com"># Use it</span>
+docs = load_pdf(<span class="hl-str">"my_paper.pdf"</span>)
+<span class="hl-fn">print</span>(<span class="hl-str">f"Loaded {len(docs)} pages"</span>)</pre>
+
+  <div class="callout">
+    <strong>What's next.</strong> Now you have a list of clean text strings with metadata. The next stage is splitting them into <em>chunks</em> small enough to embed and retrieve precisely. That's a deeper rabbit hole than it sounds — there are at least ten distinct strategies, each with real tradeoffs.
+  </div>
+
+  <div class="pnnav">
+    <a href="index.html">
+      <div class="label">← Back to</div>
+      <div class="title">Overview</div>
+    </a>
+    <a href="02-chunking.html" class="next">
+      <div class="label">Next →</div>
+      <div class="title">02 · Chunking</div>
+    </a>
+  </div>
+
+</div>
+
+<div class="footer">
+  rag.lab · 01 · indexing
+</div>
+
+<script>
+document.querySelectorAll('#src-tabs .tab').forEach(t => {
+  t.addEventListener('click', () => {
+    const id = t.dataset.tab;
+    document.querySelectorAll('#src-tabs .tab').forEach(x => x.classList.remove('active'));
+    document.querySelectorAll('[data-tab]').forEach(x => x.classList.remove('active'));
+    t.classList.add('active');
+    document.querySelector(`.tab-content[data-tab="${id}"]`).classList.add('active');
+  });
+});
+</script>
+</body>
+</html>

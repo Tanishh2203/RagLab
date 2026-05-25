@@ -1,0 +1,1592 @@
+<!-- <!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>03 · Embedding — RAG Learning Lab</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;1,9..144,400;1,9..144,500&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="topnav-inner">
+    <a href="index.html" class="brand">rag<span class="brand-dot">.</span>lab</a>
+    <div class="nav-links">
+      <a href="index.html" class="nav-link">Overview</a>
+      <a href="01-indexing.html" class="nav-link">Indexing</a>
+      <a href="02-chunking.html" class="nav-link">Chunking</a>
+      <a href="03-embedding.html" class="nav-link active">Embedding</a>
+      <a href="04-vector-databases.html" class="nav-link">Vector DBs</a>
+      <a href="05-querying.html" class="nav-link">Querying</a>
+      <a href="06-advanced-rag.html" class="nav-link">Advanced</a>
+      <a href="07-evaluation.html" class="nav-link">Evaluation</a>
+    </div>
+  </div>
+</nav>
+
+<div class="container-narrow">
+
+  <div class="section-eyebrow">Stage 03 of 05</div>
+  <h1>Embedding — <span class="italic">turning text into numbers</span></h1>
+  <p class="hero-lead" style="font-size: 18px; margin-top: 8px;">
+    An embedding is a list of numbers that captures the meaning of a piece of text. Words with similar meanings get similar numbers. This is the mathematical trick that makes semantic search possible.
+  </p>
+
+  <div class="toc">
+    <div class="toc-title">In this section</div>
+    <ul>
+      <li><a href="#intuition">The intuition — what is a vector, really?</a></li>
+      <li><a href="#space">Embedding space — visualized in 2D</a></li>
+      <li><a href="#distance">Distance metrics — cosine vs euclidean vs dot product</a></li>
+      <li><a href="#sparse">Sparse embeddings — TF-IDF and BM25</a></li>
+      <li><a href="#dense">Dense embeddings — Word2Vec, BERT, modern models</a></li>
+      <li><a href="#models">Which model to actually use</a></li>
+      <li><a href="#cost">Cost &amp; latency reality check</a></li>
+      <li><a href="#code">Code recipes</a></li>
+    </ul>
+  </div>
+
+  <h2 id="intuition">The intuition</h2>
+  <p>Imagine you wanted to describe every word in English using just three numbers. You might pick three axes — say, "is it alive?", "is it big?", "is it dangerous?". Then:</p>
+
+  <table class="comp-table">
+    <thead><tr><th>Word</th><th>Alive</th><th>Big</th><th>Dangerous</th></tr></thead>
+    <tbody>
+      <tr><td>cat</td><td>1.0</td><td>0.2</td><td>0.1</td></tr>
+      <tr><td>tiger</td><td>1.0</td><td>0.8</td><td>0.95</td></tr>
+      <tr><td>rock</td><td>0.0</td><td>0.4</td><td>0.05</td></tr>
+      <tr><td>volcano</td><td>0.0</td><td>0.9</td><td>0.99</td></tr>
+    </tbody>
+  </table>
+
+  <p>Now <em>cat</em> and <em>tiger</em> are close to each other in this 3-dimensional space because they're both alive. <em>Tiger</em> and <em>volcano</em> are also close — both big and dangerous. The numbers encode meaning.</p>
+
+  <p>Real embedding models do exactly this, except with 384 or 768 or 1536 dimensions instead of 3, and the dimensions are learned automatically from massive text corpora rather than hand-picked. You can't interpret any single dimension, but the geometry works — similar text → similar vectors.</p>
+
+  <div class="callout">
+    <strong>Key property:</strong> Embeddings turn semantic similarity into mathematical distance. "How relevant is doc X to query Q?" becomes "How close is vector(X) to vector(Q)?" — and that we can compute fast.
+  </div>
+
+  <h2 id="space">Embedding space, visualized</h2>
+  <p>Below is a 2D projection of an imagined embedding space. Each dot is a chunk of text. Notice how related concepts cluster together. Hover over a dot to see what it is, and click any one to see its nearest neighbors.</p>
+
+  <div class="panel">
+    <div class="panel-header"><div class="panel-title">2D embedding space</div></div>
+    <svg id="embed-svg" viewBox="0 0 700 380" style="width: 100%; height: auto; background: var(--bg-code); border-radius: 6px;" xmlns="http://www.w3.org/2000/svg"></svg>
+    <div id="embed-info" style="margin-top: 12px; font-size: 13px; color: var(--ink-muted); min-height: 38px; font-family: var(--mono);">Click any point to see its nearest neighbors in the space.</div>
+  </div>
+
+  <h2 id="distance">Distance metrics — three ways to measure closeness</h2>
+  <p>Once you have vectors, you need a function that measures how "close" two of them are. Three metrics dominate, and they don't always agree.</p>
+
+  <h3>Cosine similarity (the workhorse)</h3>
+  <p>Measures the angle between two vectors, ignoring magnitude. Two vectors pointing in the same direction get a score of 1.0, perpendicular ones get 0.0, opposite ones get -1.0. This is the default for most RAG systems because it normalizes away document length.</p>
+
+  <pre>cos(A, B) = (A · B) / (|A| × |B|)</pre>
+
+  <h3>Dot product</h3>
+  <p>Just the sum of element-wise products. Sensitive to magnitude — longer documents naturally get larger dot products. Use when your embeddings are already normalized (then it equals cosine).</p>
+
+  <pre>A · B = a1×b1 + a2×b2 + ... + an×bn</pre>
+
+  <h3>Euclidean distance (L2)</h3>
+  <p>The straight-line distance between two points. Lower is closer (it's a distance, not a similarity). Sometimes used, but rarely better than cosine for text.</p>
+
+  <pre>L2(A, B) = √((a1-b1)² + (a2-b2)² + ... + (an-bn)²)</pre>
+
+  <div class="panel">
+    <div class="panel-header"><div class="panel-title">Drag the vectors — see how the metrics change</div></div>
+    <svg id="dist-svg" viewBox="0 0 700 320" style="width: 100%; height: auto; background: var(--bg-code); border-radius: 6px; cursor: grab;" xmlns="http://www.w3.org/2000/svg"></svg>
+    <div class="metrics" style="margin-top: 14px;">
+      <div class="metric"><div class="metric-label">Cosine</div><div class="metric-value" id="m-cos">—</div></div>
+      <div class="metric"><div class="metric-label">Dot product</div><div class="metric-value" id="m-dot">—</div></div>
+      <div class="metric"><div class="metric-label">Euclidean</div><div class="metric-value" id="m-euc">—</div></div>
+      <div class="metric"><div class="metric-label">Angle</div><div class="metric-value" id="m-ang">—°</div></div>
+    </div>
+  </div>
+
+  <div class="callout callout-info">
+    <strong>Notice this:</strong> if you scale a vector longer without changing its direction, cosine stays the same but dot product and Euclidean change. That's why cosine is the safe default — it asks "what direction does this point in?" not "how long is it?"
+  </div>
+
+  <h2 id="sparse">Sparse embeddings</h2>
+  <p>The older approach. Each dimension represents a specific word in your vocabulary. A document's vector is mostly zeros — non-zero only for words it contains. Vocabularies of 50,000+ dimensions, but each vector is 99% zero, so they store and compute efficiently.</p>
+
+  <h3>TF-IDF</h3>
+  <p><strong>Term Frequency × Inverse Document Frequency.</strong> Each word's weight is (how often it appears here) × (how rare it is overall). "The" appears everywhere → low weight. "Photosynthesis" is rare → high weight if present.</p>
+
+  <h3>BM25</h3>
+  <p>A refined version of TF-IDF that handles document length better. The current standard for keyword search. Powers Elasticsearch and most full-text search engines.</p>
+
+  <div class="proscons">
+    <div class="pros">
+      <h4>Pros of sparse</h4>
+      <ul>
+        <li>Fast — no model needed at query time</li>
+        <li>Interpretable — you can see which words matched</li>
+        <li>Excellent for exact terms (product codes, names)</li>
+        <li>Strong baseline, hard to beat for keyword queries</li>
+      </ul>
+    </div>
+    <div class="cons">
+      <h4>Cons of sparse</h4>
+      <ul>
+        <li>No understanding of synonyms — "car" ≠ "automobile"</li>
+        <li>No concept of meaning beyond word overlap</li>
+        <li>Out-of-vocabulary words ignored</li>
+        <li>Misses paraphrases entirely</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2 id="dense">Dense embeddings</h2>
+  <p>The modern approach. Trained neural networks compress meaning into 384, 768, or 1536 floats. Every dimension is meaningful (though not interpretable individually). Synonyms get similar vectors. Paraphrases get similar vectors. Meaning works.</p>
+
+  <h3>Evolution of dense embeddings</h3>
+  <table class="comp-table">
+    <thead><tr><th>Era</th><th>Model</th><th>Key idea</th></tr></thead>
+    <tbody>
+      <tr><td>2013</td><td>Word2Vec</td><td>One vector per word, learned from neighbors</td></tr>
+      <tr><td>2014</td><td>GloVe</td><td>Same as Word2Vec, different training</td></tr>
+      <tr><td>2018</td><td>BERT</td><td>Context-aware — "bank" depends on sentence</td></tr>
+      <tr><td>2019</td><td>Sentence-BERT</td><td>BERT fine-tuned for sentence-level similarity</td></tr>
+      <tr><td>2022+</td><td>OpenAI, Cohere, BGE, E5</td><td>Trained at scale, much stronger</td></tr>
+      <tr><td>2024+</td><td>Multilingual + multimodal</td><td>Across languages, plus images</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Word-level vs sentence-level</h3>
+  <p>Word2Vec produces one vector per word. To embed a sentence, you'd average word vectors — which throws away word order ("dog bites man" = "man bites dog"). Modern models embed whole sentences at once and preserve order.</p>
+
+  <p>For RAG, you always want sentence/passage embeddings, never raw word embeddings.</p>
+
+  <h2 id="models">Which model to actually use</h2>
+
+  <table class="comp-table">
+    <thead><tr><th>Model</th><th>Dim</th><th>Speed</th><th>Quality</th><th>Cost</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td>all-MiniLM-L6-v2</td><td>384</td><td>Very fast</td><td>Good</td><td>Free, local</td><td>Best starter, runs on CPU</td></tr>
+      <tr><td>BGE-small-en</td><td>384</td><td>Fast</td><td>Strong</td><td>Free, local</td><td>Top MTEB for size</td></tr>
+      <tr><td>BGE-large-en</td><td>1024</td><td>Slow on CPU</td><td>Excellent</td><td>Free, local</td><td>Best free option</td></tr>
+      <tr><td>nomic-embed-text</td><td>768</td><td>Fast</td><td>Strong</td><td>Free, local</td><td>Long context (8k tokens)</td></tr>
+      <tr><td>OpenAI text-embedding-3-small</td><td>1536</td><td>API</td><td>Strong</td><td>$0.02 / M tokens</td><td>Cheap, reliable</td></tr>
+      <tr><td>OpenAI text-embedding-3-large</td><td>3072</td><td>API</td><td>Excellent</td><td>$0.13 / M tokens</td><td>Top-tier</td></tr>
+      <tr><td>Cohere embed-v3</td><td>1024</td><td>API</td><td>Excellent</td><td>$0.10 / M tokens</td><td>Strong multilingual</td></tr>
+      <tr><td>Voyage AI</td><td>1024</td><td>API</td><td>SOTA on benchmarks</td><td>$0.12 / M</td><td>Often #1 on MTEB</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout">
+    <strong>Honest recommendation:</strong> Start with <code>all-MiniLM-L6-v2</code> via <code>sentence-transformers</code>. Free, local, fast, 90% as good as the expensive options for most use cases. Upgrade only when you have a measurable retrieval problem you've debugged.
+  </div>
+
+  <h3>MTEB — the leaderboard</h3>
+  <p>The <strong>Massive Text Embedding Benchmark</strong> at HuggingFace ranks every model on dozens of tasks. Don't pick blindly from the top — different tasks (retrieval, classification, clustering) reward different models. Filter to "Retrieval" if you're building RAG.</p>
+
+  <h2 id="cost">Cost &amp; latency reality check</h2>
+
+  <p>Suppose you have 100,000 chunks of ~500 tokens each = 50 million tokens to embed.</p>
+
+  <div class="metrics">
+    <div class="metric"><div class="metric-label">Local MiniLM</div><div class="metric-value">$0 + 2h</div></div>
+    <div class="metric"><div class="metric-label">OpenAI small</div><div class="metric-value">$1.00</div></div>
+    <div class="metric"><div class="metric-label">OpenAI large</div><div class="metric-value">$6.50</div></div>
+    <div class="metric"><div class="metric-label">Cohere v3</div><div class="metric-value">$5.00</div></div>
+  </div>
+
+  <p style="font-size: 14px;">Numbers above are for <em>indexing</em>, which you pay once. Query embedding is one short text per request — basically free at any scale.</p>
+
+  <h2 id="code">Code recipes</h2>
+
+  <h3>Local embeddings (free)</h3>
+  <pre><span class="hl-key">from</span> sentence_transformers <span class="hl-key">import</span> SentenceTransformer
+
+model = SentenceTransformer(<span class="hl-str">"all-MiniLM-L6-v2"</span>)
+embeddings = model.encode([
+    <span class="hl-str">"The cat sat on the mat."</span>,
+    <span class="hl-str">"A feline rested on a rug."</span>,
+    <span class="hl-str">"Python is a programming language."</span>,
+])
+<span class="hl-com"># Returns numpy array of shape (3, 384)</span>
+
+<span class="hl-com"># Cosine similarity</span>
+<span class="hl-key">from</span> sklearn.metrics.pairwise <span class="hl-key">import</span> cosine_similarity
+sim = cosine_similarity(embeddings)
+<span class="hl-com"># sim[0,1] should be ~0.7 (paraphrases)</span>
+<span class="hl-com"># sim[0,2] should be ~0.1 (unrelated)</span></pre>
+
+  <h3>OpenAI embeddings (API)</h3>
+  <pre><span class="hl-key">from</span> openai <span class="hl-key">import</span> OpenAI
+client = OpenAI()
+
+response = client.embeddings.create(
+    model=<span class="hl-str">"text-embedding-3-small"</span>,
+    input=[<span class="hl-str">"first text"</span>, <span class="hl-str">"second text"</span>],
+)
+vectors = [d.embedding <span class="hl-key">for</span> d <span class="hl-key">in</span> response.data]</pre>
+
+  <h3>Cosine similarity from scratch</h3>
+  <pre><span class="hl-key">import</span> numpy <span class="hl-key">as</span> np
+
+<span class="hl-key">def</span> <span class="hl-fn">cosine</span>(a, b):
+    <span class="hl-key">return</span> np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b))</pre>
+
+  <div class="pnnav">
+    <a href="02-chunking.html">
+      <div class="label">← Previous</div>
+      <div class="title">02 · Chunking</div>
+    </a>
+    <a href="04-vector-databases.html" class="next">
+      <div class="label">Next →</div>
+      <div class="title">04 · Vector DBs</div>
+    </a>
+  </div>
+
+</div>
+
+<div class="footer">
+  rag.lab · 03 · embedding
+</div>
+
+<script>
+const EMBED_POINTS = [
+  {x: 0.18, y: 0.22, label: "machine learning", group: 0},
+  {x: 0.22, y: 0.28, label: "deep learning", group: 0},
+  {x: 0.15, y: 0.32, label: "neural network", group: 0},
+  {x: 0.25, y: 0.18, label: "training data", group: 0},
+  {x: 0.28, y: 0.30, label: "gradient descent", group: 0},
+
+  {x: 0.62, y: 0.20, label: "Python language", group: 1},
+  {x: 0.68, y: 0.28, label: "Java compiler", group: 1},
+  {x: 0.72, y: 0.18, label: "Rust memory safety", group: 1},
+  {x: 0.65, y: 0.32, label: "for loop syntax", group: 1},
+
+  {x: 0.45, y: 0.65, label: "cooking pasta", group: 2},
+  {x: 0.52, y: 0.72, label: "Italian recipe", group: 2},
+  {x: 0.48, y: 0.78, label: "baking bread", group: 2},
+  {x: 0.42, y: 0.70, label: "tomato sauce", group: 2},
+
+  {x: 0.82, y: 0.72, label: "marathon training", group: 3},
+  {x: 0.78, y: 0.78, label: "yoga practice", group: 3},
+  {x: 0.85, y: 0.68, label: "weight lifting", group: 3},
+
+  {x: 0.15, y: 0.82, label: "stock market", group: 4},
+  {x: 0.22, y: 0.78, label: "interest rate", group: 4},
+  {x: 0.18, y: 0.88, label: "bond yield", group: 4},
+];
+const GROUP_COLORS = ['#C84B31', '#2C7A7A', '#B8862F', '#4A6B3A', '#6B4FA8'];
+const GROUP_SOFT = ['#FCEEE9', '#DEF1F1', '#F7EDD4', '#E8F0E0', '#EBE5F7'];
+
+function renderEmbedSpace(highlightIdx = -1) {
+  const svg = document.getElementById('embed-svg');
+  const W = 700, H = 380;
+  let html = '<defs><marker id="hl" viewBox="0 0 10 10" refX="5" refY="5"><circle cx="5" cy="5" r="3" fill="#C84B31"/></marker></defs>';
+  html += `<rect x="0" y="0" width="${W}" height="${H}" fill="transparent"/>`;
+  for (let i = 0; i < 5; i++) {
+    const y = (H / 5) * i;
+    html += `<line x1="0" y1="${y}" x2="${W}" y2="${y}" stroke="#E5E1D8" stroke-width="0.5" opacity="0.5"/>`;
+  }
+  for (let i = 0; i < 7; i++) {
+    const x = (W / 7) * i;
+    html += `<line x1="${x}" y1="0" x2="${x}" y2="${H}" stroke="#E5E1D8" stroke-width="0.5" opacity="0.5"/>`;
+  }
+  if (highlightIdx >= 0) {
+    const target = EMBED_POINTS[highlightIdx];
+    const dists = EMBED_POINTS.map((p, i) => ({i, d: Math.hypot(p.x - target.x, p.y - target.y)})).filter(o => o.i !== highlightIdx).sort((a, b) => a.d - b.d);
+    const nearest = dists.slice(0, 3);
+    nearest.forEach(n => {
+      const p = EMBED_POINTS[n.i];
+      html += `<line x1="${target.x * W}" y1="${target.y * H}" x2="${p.x * W}" y2="${p.y * H}" stroke="#C84B31" stroke-width="1" stroke-dasharray="3 3" opacity="0.5"/>`;
+    });
+  }
+  EMBED_POINTS.forEach((p, i) => {
+    const cx = p.x * W, cy = p.y * H;
+    const isHigh = i === highlightIdx;
+    const r = isHigh ? 9 : 6;
+    html += `<g style="cursor:pointer" onclick="selectPoint(${i})">
+      <circle cx="${cx}" cy="${cy}" r="${r}" fill="${GROUP_COLORS[p.group]}" stroke="${isHigh ? '#1A1A1A' : 'transparent'}" stroke-width="2"/>
+      <text x="${cx + r + 4}" y="${cy + 3}" font-family="Geist, sans-serif" font-size="11" fill="#5C5852">${p.label}</text>
+    </g>`;
+  });
+  svg.innerHTML = html;
+}
+
+function selectPoint(i) {
+  renderEmbedSpace(i);
+  const target = EMBED_POINTS[i];
+  const dists = EMBED_POINTS.map((p, idx) => ({i: idx, d: Math.hypot(p.x - target.x, p.y - target.y), label: p.label})).filter(o => o.i !== i).sort((a, b) => a.d - b.d);
+  const nearest = dists.slice(0, 3).map(n => `"${n.label}" (${(1 - n.d).toFixed(2)})`).join(', ');
+  document.getElementById('embed-info').innerHTML = `<strong style="color:var(--ink);">${target.label}</strong> → nearest: ${nearest}`;
+}
+
+renderEmbedSpace();
+
+let vA = {x: 200, y: 160};
+let vB = {x: 480, y: 220};
+const ORIGIN = {x: 80, y: 280};
+let dragging = null;
+
+function renderDist() {
+  const svg = document.getElementById('dist-svg');
+  const W = 700, H = 320;
+  const aDx = vA.x - ORIGIN.x, aDy = ORIGIN.y - vA.y;
+  const bDx = vB.x - ORIGIN.x, bDy = ORIGIN.y - vB.y;
+  const aMag = Math.hypot(aDx, aDy);
+  const bMag = Math.hypot(bDx, bDy);
+  const dot = aDx * bDx + aDy * bDy;
+  const cos = dot / (aMag * bMag);
+  const euc = Math.hypot(vA.x - vB.x, vA.y - vB.y);
+  const angle = Math.acos(Math.max(-1, Math.min(1, cos))) * 180 / Math.PI;
+
+  let html = `<rect width="${W}" height="${H}" fill="transparent"/>`;
+  html += `<line x1="${ORIGIN.x}" y1="20" x2="${ORIGIN.x}" y2="${H - 20}" stroke="#D4CFC2" stroke-width="0.5"/>`;
+  html += `<line x1="20" y1="${ORIGIN.y}" x2="${W - 20}" y2="${ORIGIN.y}" stroke="#D4CFC2" stroke-width="0.5"/>`;
+  html += `<defs><marker id="ah1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#C84B31"/></marker><marker id="ah2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#2C7A7A"/></marker></defs>`;
+  const angleStart = Math.atan2(-(vA.y - ORIGIN.y), vA.x - ORIGIN.x);
+  const angleEnd = Math.atan2(-(vB.y - ORIGIN.y), vB.x - ORIGIN.x);
+  const arcR = 40;
+  const startX = ORIGIN.x + arcR * Math.cos(angleStart);
+  const startY = ORIGIN.y - arcR * Math.sin(angleStart);
+  const endX = ORIGIN.x + arcR * Math.cos(angleEnd);
+  const endY = ORIGIN.y - arcR * Math.sin(angleEnd);
+  let diff = angleEnd - angleStart;
+  while (diff > Math.PI) diff -= 2 * Math.PI;
+  while (diff < -Math.PI) diff += 2 * Math.PI;
+  const largeArc = Math.abs(diff) > Math.PI ? 1 : 0;
+  const sweep = diff > 0 ? 0 : 1;
+  html += `<path d="M ${startX} ${startY} A ${arcR} ${arcR} 0 ${largeArc} ${sweep} ${endX} ${endY}" fill="none" stroke="#B8862F" stroke-width="1.5"/>`;
+  const midAngle = angleStart + diff / 2;
+  const labelX = ORIGIN.x + (arcR + 14) * Math.cos(midAngle);
+  const labelY = ORIGIN.y - (arcR + 14) * Math.sin(midAngle);
+  html += `<text x="${labelX}" y="${labelY + 4}" text-anchor="middle" font-family="'Geist Mono', monospace" font-size="11" fill="#B8862F">θ</text>`;
+  html += `<line x1="${vA.x}" y1="${vA.y}" x2="${vB.x}" y2="${vB.y}" stroke="#8A8680" stroke-width="1" stroke-dasharray="4 4"/>`;
+  const midX = (vA.x + vB.x) / 2, midY = (vA.y + vB.y) / 2;
+  html += `<text x="${midX + 8}" y="${midY - 4}" font-family="'Geist Mono', monospace" font-size="10" fill="#8A8680">L2 = ${euc.toFixed(0)}</text>`;
+  html += `<line x1="${ORIGIN.x}" y1="${ORIGIN.y}" x2="${vA.x}" y2="${vA.y}" stroke="#C84B31" stroke-width="2.5" marker-end="url(#ah1)"/>`;
+  html += `<line x1="${ORIGIN.x}" y1="${ORIGIN.y}" x2="${vB.x}" y2="${vB.y}" stroke="#2C7A7A" stroke-width="2.5" marker-end="url(#ah2)"/>`;
+  html += `<circle cx="${vA.x}" cy="${vA.y}" r="9" fill="#C84B31" stroke="white" stroke-width="2" style="cursor:grab" data-pt="A"/>`;
+  html += `<text x="${vA.x + 12}" y="${vA.y - 8}" font-family="'Fraunces', serif" font-style="italic" font-size="14" fill="#C84B31">A</text>`;
+  html += `<circle cx="${vB.x}" cy="${vB.y}" r="9" fill="#2C7A7A" stroke="white" stroke-width="2" style="cursor:grab" data-pt="B"/>`;
+  html += `<text x="${vB.x + 12}" y="${vB.y - 8}" font-family="'Fraunces', serif" font-style="italic" font-size="14" fill="#2C7A7A">B</text>`;
+  html += `<text x="${ORIGIN.x - 6}" y="${ORIGIN.y + 14}" text-anchor="end" font-family="'Geist Mono', monospace" font-size="10" fill="#8A8680">origin</text>`;
+  svg.innerHTML = html;
+  document.getElementById('m-cos').textContent = cos.toFixed(2);
+  document.getElementById('m-dot').textContent = Math.round(dot / 100);
+  document.getElementById('m-euc').textContent = Math.round(euc);
+  document.getElementById('m-ang').textContent = Math.round(angle) + '°';
+}
+
+function svgPoint(evt) {
+  const svg = document.getElementById('dist-svg');
+  const pt = svg.createSVGPoint();
+  pt.x = evt.clientX; pt.y = evt.clientY;
+  return pt.matrixTransform(svg.getScreenCTM().inverse());
+}
+const distSvg = document.getElementById('dist-svg');
+distSvg.addEventListener('mousedown', e => {
+  const target = e.target.closest('[data-pt]');
+  if (target) { dragging = target.getAttribute('data-pt'); distSvg.style.cursor = 'grabbing'; }
+});
+distSvg.addEventListener('mousemove', e => {
+  if (!dragging) return;
+  const pt = svgPoint(e);
+  const v = dragging === 'A' ? vA : vB;
+  v.x = Math.max(20, Math.min(680, pt.x));
+  v.y = Math.max(20, Math.min(300, pt.y));
+  renderDist();
+});
+window.addEventListener('mouseup', () => { dragging = null; distSvg.style.cursor = 'grab'; });
+distSvg.addEventListener('touchstart', e => {
+  const t = e.target.closest('[data-pt]');
+  if (t) { dragging = t.getAttribute('data-pt'); e.preventDefault(); }
+});
+distSvg.addEventListener('touchmove', e => {
+  if (!dragging) return;
+  const touch = e.touches[0];
+  const pt = svgPoint(touch);
+  const v = dragging === 'A' ? vA : vB;
+  v.x = Math.max(20, Math.min(680, pt.x));
+  v.y = Math.max(20, Math.min(300, pt.y));
+  renderDist();
+  e.preventDefault();
+});
+window.addEventListener('touchend', () => { dragging = null; });
+renderDist();
+</script>
+</body>
+</html> -->
+
+
+
+
+
+
+
+
+
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>03 · Embedding — RAG Learning Lab</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;1,9..144,400;1,9..144,500&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="topnav-inner">
+    <a href="index.html" class="brand">rag<span class="brand-dot">.</span>lab</a>
+    <div class="nav-links">
+      <a href="index.html" class="nav-link">Overview</a>
+      <a href="01-indexing.html" class="nav-link">Indexing</a>
+      <a href="02-chunking.html" class="nav-link">Chunking</a>
+      <a href="03-embedding.html" class="nav-link active">Embedding</a>
+      <a href="04-vector-databases.html" class="nav-link">Vector DBs</a>
+      <a href="05-querying.html" class="nav-link">Querying</a>
+      <a href="06-advanced-rag.html" class="nav-link">Advanced</a>
+      <a href="07-evaluation.html" class="nav-link">Evaluation</a>
+    </div>
+  </div>
+</nav>
+
+<div class="container-narrow">
+
+  <div class="section-eyebrow">Stage 03 of 05</div>
+  <h1>Embedding — <span class="italic">turning text into numbers</span></h1>
+  <p class="hero-lead" style="font-size: 18px; margin-top: 8px;">
+    An embedding is a list of numbers that captures the meaning of a piece of text. Words with similar meanings get similar numbers. This is the mathematical trick that makes semantic search possible.
+  </p>
+
+  <div class="toc">
+    <div class="toc-title">In this section</div>
+    <ul>
+      <li><a href="#intuition">The intuition — what is a vector, really?</a></li>
+      <li><a href="#space">Embedding space — visualized in 2D</a></li>
+      <li><a href="#distance">Distance metrics — cosine vs euclidean vs dot product</a></li>
+      <li><a href="#similarity-live">Live similarity explorer</a></li>
+      <li><a href="#sparse">Sparse embeddings — TF-IDF and BM25</a></li>
+      <li><a href="#dense">Dense embeddings — Word2Vec, BERT, modern models</a></li>
+      <li><a href="#sparse-vs-dense">Sparse vs Dense — side-by-side</a></li>
+      <li><a href="#dimensions">What do dimensions actually encode?</a></li>
+      <li><a href="#analogy">Vector arithmetic — King − Man + Woman = Queen</a></li>
+      <li><a href="#models">Which model to actually use</a></li>
+      <li><a href="#cost">Cost &amp; latency reality check</a></li>
+      <li><a href="#pipeline">How embeddings fit in the RAG pipeline</a></li>
+      <li><a href="#code">Code recipes</a></li>
+    </ul>
+  </div>
+
+  <!-- ── INTUITION ─────────────────────────────────────────── -->
+  <h2 id="intuition">The intuition</h2>
+  <p>Imagine you wanted to describe every word in English using just three numbers. You might pick three axes — say, "is it alive?", "is it big?", "is it dangerous?". Then:</p>
+
+  <table class="comp-table">
+    <thead><tr><th>Word</th><th>Alive</th><th>Big</th><th>Dangerous</th></tr></thead>
+    <tbody>
+      <tr><td>cat</td><td>1.0</td><td>0.2</td><td>0.1</td></tr>
+      <tr><td>tiger</td><td>1.0</td><td>0.8</td><td>0.95</td></tr>
+      <tr><td>rock</td><td>0.0</td><td>0.4</td><td>0.05</td></tr>
+      <tr><td>volcano</td><td>0.0</td><td>0.9</td><td>0.99</td></tr>
+    </tbody>
+  </table>
+
+  <p>Now <em>cat</em> and <em>tiger</em> are close to each other in this 3-dimensional space because they're both alive. <em>Tiger</em> and <em>volcano</em> are also close — both big and dangerous. The numbers encode meaning.</p>
+
+  <p>Real embedding models do exactly this, except with 384 or 768 or 1536 dimensions instead of 3, and the dimensions are learned automatically from massive text corpora rather than hand-picked. You can't interpret any single dimension, but the geometry works — similar text → similar vectors.</p>
+
+  <div class="callout">
+    <strong>Key property:</strong> Embeddings turn semantic similarity into mathematical distance. "How relevant is doc X to query Q?" becomes "How close is vector(X) to vector(Q)?" — and that we can compute fast.
+  </div>
+
+  <!-- ── 3D INTUITION VIZ ──────────────────────────────────── -->
+  <h3>Interactive 3D intuition</h3>
+  <p>The three axes below represent hand-picked semantic properties. Drag the sliders to move a word through this 3D space and see how it relates to others.</p>
+
+  <div class="panel">
+    <div class="panel-header"><div class="panel-title">3-axis semantic space</div></div>
+    <div class="controls">
+      <div class="control">
+        <label>Alive</label>
+        <input type="range" id="ax-alive" min="0" max="100" value="80">
+        <span class="val" id="vx-alive">0.80</span>
+      </div>
+      <div class="control">
+        <label>Big</label>
+        <input type="range" id="ax-big" min="0" max="100" value="50">
+        <span class="val" id="vx-big">0.50</span>
+      </div>
+      <div class="control">
+        <label>Dangerous</label>
+        <input type="range" id="ax-danger" min="0" max="100" value="30">
+        <span class="val" id="vx-danger">0.30</span>
+      </div>
+    </div>
+    <svg id="space3d-svg" viewBox="0 0 700 320" style="width:100%;height:auto;background:var(--bg-code);border-radius:6px;" xmlns="http://www.w3.org/2000/svg"></svg>
+    <div id="space3d-info" style="margin-top:10px;font-size:13px;color:var(--ink-muted);font-family:var(--mono);min-height:22px;"></div>
+  </div>
+
+  <!-- ── EMBEDDING SPACE ───────────────────────────────────── -->
+  <h2 id="space">Embedding space, visualized</h2>
+  <p>Below is a 2D projection of an imagined embedding space. Each dot is a chunk of text. Notice how related concepts cluster together. Hover over a dot to see what it is, and click any one to see its nearest neighbors.</p>
+
+  <div class="panel">
+    <div class="panel-header"><div class="panel-title">2D embedding space</div></div>
+    <svg id="embed-svg" viewBox="0 0 700 380" style="width: 100%; height: auto; background: var(--bg-code); border-radius: 6px;" xmlns="http://www.w3.org/2000/svg"></svg>
+    <div id="embed-info" style="margin-top: 12px; font-size: 13px; color: var(--ink-muted); min-height: 38px; font-family: var(--mono);">Click any point to see its nearest neighbors in the space.</div>
+  </div>
+
+  <!-- ── DISTANCE METRICS ──────────────────────────────────── -->
+  <h2 id="distance">Distance metrics — three ways to measure closeness</h2>
+  <p>Once you have vectors, you need a function that measures how "close" two of them are. Three metrics dominate, and they don't always agree.</p>
+
+  <h3>Cosine similarity (the workhorse)</h3>
+  <p>Measures the angle between two vectors, ignoring magnitude. Two vectors pointing in the same direction get a score of 1.0, perpendicular ones get 0.0, opposite ones get -1.0. This is the default for most RAG systems because it normalizes away document length.</p>
+
+  <pre>cos(A, B) = (A · B) / (|A| × |B|)</pre>
+
+  <h3>Dot product</h3>
+  <p>Just the sum of element-wise products. Sensitive to magnitude — longer documents naturally get larger dot products. Use when your embeddings are already normalized (then it equals cosine).</p>
+
+  <pre>A · B = a1×b1 + a2×b2 + ... + an×bn</pre>
+
+  <h3>Euclidean distance (L2)</h3>
+  <p>The straight-line distance between two points. Lower is closer (it's a distance, not a similarity). Sometimes used, but rarely better than cosine for text.</p>
+
+  <pre>L2(A, B) = √((a1-b1)² + (a2-b2)² + ... + (an-bn)²)</pre>
+
+  <div class="panel">
+    <div class="panel-header"><div class="panel-title">Drag the vectors — see how the metrics change</div></div>
+    <svg id="dist-svg" viewBox="0 0 700 320" style="width: 100%; height: auto; background: var(--bg-code); border-radius: 6px; cursor: grab;" xmlns="http://www.w3.org/2000/svg"></svg>
+    <div class="metrics" style="margin-top: 14px;">
+      <div class="metric"><div class="metric-label">Cosine</div><div class="metric-value" id="m-cos">—</div></div>
+      <div class="metric"><div class="metric-label">Dot product</div><div class="metric-value" id="m-dot">—</div></div>
+      <div class="metric"><div class="metric-label">Euclidean</div><div class="metric-value" id="m-euc">—</div></div>
+      <div class="metric"><div class="metric-label">Angle</div><div class="metric-value" id="m-ang">—°</div></div>
+    </div>
+  </div>
+
+  <div class="callout callout-info">
+    <strong>Notice this:</strong> if you scale a vector longer without changing its direction, cosine stays the same but dot product and Euclidean change. That's why cosine is the safe default — it asks "what direction does this point in?" not "how long is it?"
+  </div>
+
+  <!-- ── WHEN METRICS DISAGREE ─────────────────────────────── -->
+  <h3>When metrics disagree — concrete example</h3>
+  <p>Two documents about "machine learning" — one short, one very long. Cosine sees them as equally similar to your query. Dot product and Euclidean inflate the long doc's score purely because of length.</p>
+
+  <div class="panel">
+    <div class="panel-header"><div class="panel-title">Same direction, different magnitude</div></div>
+    <svg id="scale-svg" viewBox="0 0 700 220" style="width:100%;height:auto;background:var(--bg-code);border-radius:6px;" xmlns="http://www.w3.org/2000/svg"></svg>
+    <div class="controls" style="margin-top:12px;">
+      <div class="control">
+        <label>Scale doc B</label>
+        <input type="range" id="scale-slider" min="10" max="100" value="50">
+        <span class="val" id="scale-val">1.0×</span>
+      </div>
+    </div>
+    <div class="metrics" style="margin-top:8px;">
+      <div class="metric"><div class="metric-label">Cosine A↔B</div><div class="metric-value" id="sc-cos">—</div></div>
+      <div class="metric"><div class="metric-label">Dot A↔B</div><div class="metric-value" id="sc-dot">—</div></div>
+      <div class="metric"><div class="metric-label">Euclidean A↔B</div><div class="metric-value" id="sc-euc">—</div></div>
+    </div>
+  </div>
+
+  <!-- ── LIVE SIMILARITY EXPLORER ─────────────────────────── -->
+  <h2 id="similarity-live">Live similarity explorer</h2>
+  <p>Type two sentences below. The bars show cosine similarity computed with a tiny in-browser embedding model (bag-of-words TF approximation — fast, not perfect, but shows the principle live).</p>
+
+  <div class="panel">
+    <div class="panel-header"><div class="panel-title">Similarity sandbox</div></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px;">
+      <div>
+        <div style="font-family:var(--mono);font-size:11px;color:var(--ink-soft);text-transform:uppercase;letter-spacing:.08em;margin-bottom:6px;">Sentence A</div>
+        <textarea id="sim-a" rows="3" placeholder="The cat sat on the mat.">The cat sat on the mat.</textarea>
+      </div>
+      <div>
+        <div style="font-family:var(--mono);font-size:11px;color:var(--ink-soft);text-transform:uppercase;letter-spacing:.08em;margin-bottom:6px;">Sentence B</div>
+        <textarea id="sim-b" rows="3" placeholder="A feline rested on a rug.">A feline rested on a rug.</textarea>
+      </div>
+    </div>
+    <button class="primary" onclick="computeSimilarity()">Compute similarity</button>
+    <div id="sim-result" style="margin-top:16px;"></div>
+    <div style="margin-top:14px;">
+      <div style="font-family:var(--mono);font-size:11px;color:var(--ink-soft);text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px;">Try these pairs</div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;" id="sim-presets"></div>
+    </div>
+  </div>
+
+  <!-- ── SPARSE EMBEDDINGS ─────────────────────────────────── -->
+  <h2 id="sparse">Sparse embeddings</h2>
+  <p>The older approach. Each dimension represents a specific word in your vocabulary. A document's vector is mostly zeros — non-zero only for words it contains. Vocabularies of 50,000+ dimensions, but each vector is 99% zero, so they store and compute efficiently.</p>
+
+  <h3>TF-IDF</h3>
+  <p><strong>Term Frequency × Inverse Document Frequency.</strong> Each word's weight is (how often it appears here) × (how rare it is overall). "The" appears everywhere → low weight. "Photosynthesis" is rare → high weight if present.</p>
+
+  <h3>BM25</h3>
+  <p>A refined version of TF-IDF that handles document length better. The current standard for keyword search. Powers Elasticsearch and most full-text search engines.</p>
+
+  <!-- ── TF-IDF INTERACTIVE ─────────────────────────────────── -->
+  <h3>TF-IDF weights — interactive</h3>
+  <p>The table below shows TF-IDF weights for three example documents. Words appearing in all docs get low weight; rare discriminative words get high weight.</p>
+
+  <div class="panel">
+    <div class="panel-header"><div class="panel-title">TF-IDF weight heatmap</div></div>
+    <div id="tfidf-table" style="overflow-x:auto;"></div>
+    <div style="margin-top:10px;font-size:12.5px;color:var(--ink-soft);font-style:italic;font-family:var(--serif);">Darker cell = higher TF-IDF weight. "the", "is", "a" are common → near zero. Domain-specific terms score high.</div>
+  </div>
+
+  <!-- ── SPARSE VECTOR VIZ ──────────────────────────────────── -->
+  <h3>What a sparse vector looks like</h3>
+  <p>A vocabulary of 12 words. The document "neural networks learn patterns" produces a vector that is almost entirely zeros — only the words present get a value.</p>
+
+  <div class="panel">
+    <div class="panel-header"><div class="panel-title">Sparse vector (12-dim vocabulary)</div></div>
+    <svg id="sparse-svg" viewBox="0 0 700 120" style="width:100%;height:auto;background:var(--bg-code);border-radius:6px;" xmlns="http://www.w3.org/2000/svg"></svg>
+    <div style="margin-top:8px;font-size:13px;color:var(--ink-muted);font-family:var(--mono);">Document: "neural networks learn patterns" — 4 of 12 dims non-zero (67% sparse)</div>
+  </div>
+
+  <div class="proscons">
+    <div class="pros">
+      <h4>Pros of sparse</h4>
+      <ul>
+        <li>Fast — no model needed at query time</li>
+        <li>Interpretable — you can see which words matched</li>
+        <li>Excellent for exact terms (product codes, names)</li>
+        <li>Strong baseline, hard to beat for keyword queries</li>
+      </ul>
+    </div>
+    <div class="cons">
+      <h4>Cons of sparse</h4>
+      <ul>
+        <li>No understanding of synonyms — "car" ≠ "automobile"</li>
+        <li>No concept of meaning beyond word overlap</li>
+        <li>Out-of-vocabulary words ignored</li>
+        <li>Misses paraphrases entirely</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- ── DENSE EMBEDDINGS ──────────────────────────────────── -->
+  <h2 id="dense">Dense embeddings</h2>
+  <p>The modern approach. Trained neural networks compress meaning into 384, 768, or 1536 floats. Every dimension is meaningful (though not interpretable individually). Synonyms get similar vectors. Paraphrases get similar vectors. Meaning works.</p>
+
+  <!-- ── DENSE VECTOR VIZ ───────────────────────────────────── -->
+  <h3>What a dense vector looks like</h3>
+  <p>Same document, dense embedding. All 384 dimensions are populated — no zeros. The pattern of values encodes meaning holistically.</p>
+
+  <div class="panel">
+    <div class="panel-header"><div class="panel-title">Dense vector (384-dim, first 60 shown)</div></div>
+    <svg id="dense-svg" viewBox="0 0 700 120" style="width:100%;height:auto;background:var(--bg-code);border-radius:6px;" xmlns="http://www.w3.org/2000/svg"></svg>
+    <div style="margin-top:8px;font-size:13px;color:var(--ink-muted);font-family:var(--mono);">Every dimension has a value — positive or negative. Meaning is distributed across all dims.</div>
+  </div>
+
+  <h3>Evolution of dense embeddings</h3>
+  <table class="comp-table">
+    <thead><tr><th>Era</th><th>Model</th><th>Key idea</th></tr></thead>
+    <tbody>
+      <tr><td>2013</td><td>Word2Vec</td><td>One vector per word, learned from neighbors</td></tr>
+      <tr><td>2014</td><td>GloVe</td><td>Same as Word2Vec, different training</td></tr>
+      <tr><td>2018</td><td>BERT</td><td>Context-aware — "bank" depends on sentence</td></tr>
+      <tr><td>2019</td><td>Sentence-BERT</td><td>BERT fine-tuned for sentence-level similarity</td></tr>
+      <tr><td>2022+</td><td>OpenAI, Cohere, BGE, E5</td><td>Trained at scale, much stronger</td></tr>
+      <tr><td>2024+</td><td>Multilingual + multimodal</td><td>Across languages, plus images</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Word-level vs sentence-level</h3>
+  <p>Word2Vec produces one vector per word. To embed a sentence, you'd average word vectors — which throws away word order ("dog bites man" = "man bites dog"). Modern models embed whole sentences at once and preserve order.</p>
+
+  <p>For RAG, you always want sentence/passage embeddings, never raw word embeddings.</p>
+
+  <!-- ── CONTEXT SENSITIVITY ───────────────────────────────── -->
+  <h3>Context sensitivity — why BERT was a breakthrough</h3>
+  <p>Word2Vec gives "bank" the same vector regardless of context. BERT reads the whole sentence first.</p>
+
+  <div class="panel">
+    <div class="panel-header"><div class="panel-title">The word "bank" in two contexts</div></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
+      <div style="background:var(--bg-subtle);border-radius:var(--radius);padding:14px;">
+        <div style="font-family:var(--mono);font-size:11px;color:var(--accent);text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px;">Sentence 1</div>
+        <p style="font-size:14px;margin:0;">"I deposited money at the <strong style="color:var(--accent);">bank</strong>."</p>
+        <div style="margin-top:10px;font-size:12px;color:var(--ink-soft);">Word2Vec: generic "bank" vector</div>
+        <div style="font-size:12px;color:var(--teal);">BERT: financial institution vector</div>
+      </div>
+      <div style="background:var(--bg-subtle);border-radius:var(--radius);padding:14px;">
+        <div style="font-family:var(--mono);font-size:11px;color:var(--teal);text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px;">Sentence 2</div>
+        <p style="font-size:14px;margin:0;">"I fished from the river <strong style="color:var(--teal);">bank</strong>."</p>
+        <div style="margin-top:10px;font-size:12px;color:var(--ink-soft);">Word2Vec: same generic "bank" vector</div>
+        <div style="font-size:12px;color:var(--teal);">BERT: riverbank / geography vector</div>
+      </div>
+    </div>
+    <svg id="context-svg" viewBox="0 0 700 160" style="width:100%;height:auto;background:var(--bg-code);border-radius:6px;margin-top:14px;" xmlns="http://www.w3.org/2000/svg"></svg>
+  </div>
+
+  <!-- ── SPARSE VS DENSE ───────────────────────────────────── -->
+  <h2 id="sparse-vs-dense">Sparse vs Dense — side-by-side</h2>
+  <p>The same query handled by both approaches. See where each fails and where each wins.</p>
+
+  <div class="panel">
+    <div class="panel-header"><div class="panel-title">Retrieval comparison</div></div>
+    <div class="tabs">
+      <button class="tab active" onclick="switchTab(this,'tab-kw')">Keyword query</button>
+      <button class="tab" onclick="switchTab(this,'tab-sem')">Semantic query</button>
+      <button class="tab" onclick="switchTab(this,'tab-hybrid')">Hybrid (best of both)</button>
+    </div>
+    <div id="tab-kw" class="tab-content active">
+      <p style="font-size:14px;">Query: <strong>"photosynthesis chlorophyll"</strong></p>
+      <table class="comp-table">
+        <thead><tr><th>Method</th><th>Result</th><th>Why</th></tr></thead>
+        <tbody>
+          <tr><td>BM25 (sparse)</td><td style="color:var(--green);">✓ Excellent</td><td>Exact word match, rare terms → high IDF weight</td></tr>
+          <tr><td>Dense</td><td style="color:var(--gold);">~ Good</td><td>Understands meaning but exact terms still matter</td></tr>
+          <tr><td>Hybrid</td><td style="color:var(--green);">✓ Best</td><td>BM25 nails the rare terms, dense adds context</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div id="tab-sem" class="tab-content">
+      <p style="font-size:14px;">Query: <strong>"how do plants make food"</strong> → should retrieve docs about photosynthesis</p>
+      <table class="comp-table">
+        <thead><tr><th>Method</th><th>Result</th><th>Why</th></tr></thead>
+        <tbody>
+          <tr><td>BM25 (sparse)</td><td style="color:var(--red);">✗ Fails</td><td>"plants make food" ≠ "photosynthesis" — no word overlap</td></tr>
+          <tr><td>Dense</td><td style="color:var(--green);">✓ Excellent</td><td>Learned that "plants make food" ≈ photosynthesis in meaning</td></tr>
+          <tr><td>Hybrid</td><td style="color:var(--green);">✓ Best</td><td>Dense handles semantics, BM25 catches any keyword overlap</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div id="tab-hybrid" class="tab-content">
+      <p style="font-size:14px;">Hybrid uses <strong>Reciprocal Rank Fusion (RRF)</strong> — re-ranks by combining both result lists.</p>
+      <pre><span class="hl-com"># RRF score for a document</span>
+rrf_score = Σ 1 / (k + rank_in_list)
+<span class="hl-com"># k=60 is the standard constant</span>
+<span class="hl-com"># Sum over sparse rank + dense rank</span></pre>
+      <div class="callout callout-info"><strong>Practical advice:</strong> In production, hybrid retrieval almost always beats either approach alone. Start with BM25 + dense + RRF as your baseline.</div>
+    </div>
+  </div>
+
+  <!-- ── WHAT DIMENSIONS ENCODE ─────────────────────────────── -->
+  <h2 id="dimensions">What do dimensions actually encode?</h2>
+  <p>You can't read individual dimensions in a real model — they're learned, not labeled. But we can visualize how <em>groups</em> of dimensions respond to different kinds of text using a synthetic heatmap.</p>
+
+  <div class="panel">
+    <div class="panel-header"><div class="panel-title">Dimension activation heatmap — 5 sentences × 32 dims</div></div>
+    <svg id="heatmap-svg" viewBox="0 0 700 260" style="width:100%;height:auto;background:var(--bg-code);border-radius:6px;" xmlns="http://www.w3.org/2000/svg"></svg>
+    <div style="margin-top:8px;font-size:12.5px;color:var(--ink-soft);font-style:italic;font-family:var(--serif);">Similar sentences (rows 1+2, rows 3+4) activate similar dimension patterns. Unrelated sentences (row 5) are clearly different.</div>
+  </div>
+
+  <!-- ── VECTOR ARITHMETIC ──────────────────────────────────── -->
+  <h2 id="analogy">Vector arithmetic — King − Man + Woman = Queen</h2>
+  <p>The most famous property of dense embeddings: you can do <em>arithmetic</em> on meaning. The direction "male → female" is a consistent vector offset in the space. So:</p>
+
+  <pre>vec("king") − vec("man") + vec("woman") ≈ vec("queen")</pre>
+
+  <p>This works because the model learned relational structure from text. The same trick applies to:</p>
+
+  <table class="comp-table">
+    <thead><tr><th>Formula</th><th>Result</th><th>Relationship captured</th></tr></thead>
+    <tbody>
+      <tr><td>king − man + woman</td><td>queen</td><td>Gender</td></tr>
+      <tr><td>Paris − France + Germany</td><td>Berlin</td><td>Capital cities</td></tr>
+      <tr><td>walked − walk + run</td><td>ran</td><td>Verb tense</td></tr>
+      <tr><td>bigger − big + cold</td><td>colder</td><td>Comparative adjective</td></tr>
+    </tbody>
+  </table>
+
+  <div class="panel">
+    <div class="panel-header"><div class="panel-title">Vector analogy visualized</div></div>
+    <svg id="analogy-svg" viewBox="0 0 700 300" style="width:100%;height:auto;background:var(--bg-code);border-radius:6px;" xmlns="http://www.w3.org/2000/svg"></svg>
+    <div style="margin-top:8px;font-size:13px;color:var(--ink-muted);font-family:var(--mono);">The offset vector (man→woman) applied to "king" lands near "queen". The parallelogram holds.</div>
+  </div>
+
+  <div class="callout callout-warn">
+    <strong>Caveat:</strong> This works cleanly in Word2Vec-era models. Modern sentence embeddings still preserve some analogical structure but it's noisier — they optimise for retrieval, not arithmetic elegance.
+  </div>
+
+  <!-- ── MODELS TABLE ───────────────────────────────────────── -->
+  <h2 id="models">Which model to actually use</h2>
+
+  <table class="comp-table">
+    <thead><tr><th>Model</th><th>Dim</th><th>Speed</th><th>Quality</th><th>Cost</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td>all-MiniLM-L6-v2</td><td>384</td><td>Very fast</td><td>Good</td><td>Free, local</td><td>Best starter, runs on CPU</td></tr>
+      <tr><td>BGE-small-en</td><td>384</td><td>Fast</td><td>Strong</td><td>Free, local</td><td>Top MTEB for size</td></tr>
+      <tr><td>BGE-large-en</td><td>1024</td><td>Slow on CPU</td><td>Excellent</td><td>Free, local</td><td>Best free option</td></tr>
+      <tr><td>nomic-embed-text</td><td>768</td><td>Fast</td><td>Strong</td><td>Free, local</td><td>Long context (8k tokens)</td></tr>
+      <tr><td>OpenAI text-embedding-3-small</td><td>1536</td><td>API</td><td>Strong</td><td>$0.02 / M tokens</td><td>Cheap, reliable</td></tr>
+      <tr><td>OpenAI text-embedding-3-large</td><td>3072</td><td>API</td><td>Excellent</td><td>$0.13 / M tokens</td><td>Top-tier</td></tr>
+      <tr><td>Cohere embed-v3</td><td>1024</td><td>API</td><td>Excellent</td><td>$0.10 / M tokens</td><td>Strong multilingual</td></tr>
+      <tr><td>Voyage AI</td><td>1024</td><td>API</td><td>SOTA on benchmarks</td><td>$0.12 / M</td><td>Often #1 on MTEB</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout">
+    <strong>Honest recommendation:</strong> Start with <code>all-MiniLM-L6-v2</code> via <code>sentence-transformers</code>. Free, local, fast, 90% as good as the expensive options for most use cases. Upgrade only when you have a measurable retrieval problem you've debugged.
+  </div>
+
+  <h3>MTEB — the leaderboard</h3>
+  <p>The <strong>Massive Text Embedding Benchmark</strong> at HuggingFace ranks every model on dozens of tasks. Don't pick blindly from the top — different tasks (retrieval, classification, clustering) reward different models. Filter to "Retrieval" if you're building RAG.</p>
+
+  <!-- ── QUALITY VS COST ─────────────────────────────────────── -->
+  <h3>Quality vs cost — scatter chart</h3>
+  <div class="panel">
+    <div class="panel-header"><div class="panel-title">Embedding model landscape</div></div>
+    <svg id="scatter-svg" viewBox="0 0 700 320" style="width:100%;height:auto;background:var(--bg-code);border-radius:6px;" xmlns="http://www.w3.org/2000/svg"></svg>
+    <div style="margin-top:8px;font-size:12.5px;color:var(--ink-soft);font-style:italic;font-family:var(--serif);">Bubble size = embedding dimension. Free/local models = teal. API models = orange. Hover to see details.</div>
+  </div>
+
+  <!-- ── COST ──────────────────────────────────────────────── -->
+  <h2 id="cost">Cost &amp; latency reality check</h2>
+
+  <p>Suppose you have 100,000 chunks of ~500 tokens each = 50 million tokens to embed.</p>
+
+  <div class="metrics">
+    <div class="metric"><div class="metric-label">Local MiniLM</div><div class="metric-value">$0 + 2h</div></div>
+    <div class="metric"><div class="metric-label">OpenAI small</div><div class="metric-value">$1.00</div></div>
+    <div class="metric"><div class="metric-label">OpenAI large</div><div class="metric-value">$6.50</div></div>
+    <div class="metric"><div class="metric-label">Cohere v3</div><div class="metric-value">$5.00</div></div>
+  </div>
+
+  <p style="font-size: 14px;">Numbers above are for <em>indexing</em>, which you pay once. Query embedding is one short text per request — basically free at any scale.</p>
+
+  <!-- ── COST BAR CHART ─────────────────────────────────────── -->
+  <div class="panel">
+    <div class="panel-header"><div class="panel-title">Cost to embed 50M tokens</div></div>
+    <svg id="cost-svg" viewBox="0 0 700 200" style="width:100%;height:auto;background:var(--bg-code);border-radius:6px;" xmlns="http://www.w3.org/2000/svg"></svg>
+  </div>
+
+  <!-- ── RAG PIPELINE ───────────────────────────────────────── -->
+  <h2 id="pipeline">How embeddings fit in the RAG pipeline</h2>
+  <p>Embeddings are used in two places: once during <strong>indexing</strong> (offline, paid once) and once per <strong>query</strong> (online, fast and cheap).</p>
+
+  <div class="panel">
+    <div class="panel-header"><div class="panel-title">RAG embedding pipeline</div></div>
+    <svg id="pipeline-svg" viewBox="0 0 700 280" style="width:100%;height:auto;background:var(--bg-code);border-radius:6px;" xmlns="http://www.w3.org/2000/svg"></svg>
+  </div>
+
+  <div class="callout callout-warn">
+    <strong>Critical constraint:</strong> You must use the <em>same embedding model</em> at query time as you used at index time. If you re-embed documents with a new model, you must re-embed everything. The vectors are only comparable within one model's space.
+  </div>
+
+  <!-- ── CODE RECIPES ───────────────────────────────────────── -->
+  <h2 id="code">Code recipes</h2>
+
+  <h3>Local embeddings (free)</h3>
+  <pre><span class="hl-key">from</span> sentence_transformers <span class="hl-key">import</span> SentenceTransformer
+
+model = SentenceTransformer(<span class="hl-str">"all-MiniLM-L6-v2"</span>)
+embeddings = model.encode([
+    <span class="hl-str">"The cat sat on the mat."</span>,
+    <span class="hl-str">"A feline rested on a rug."</span>,
+    <span class="hl-str">"Python is a programming language."</span>,
+])
+<span class="hl-com"># Returns numpy array of shape (3, 384)</span>
+
+<span class="hl-com"># Cosine similarity</span>
+<span class="hl-key">from</span> sklearn.metrics.pairwise <span class="hl-key">import</span> cosine_similarity
+sim = cosine_similarity(embeddings)
+<span class="hl-com"># sim[0,1] should be ~0.7 (paraphrases)</span>
+<span class="hl-com"># sim[0,2] should be ~0.1 (unrelated)</span></pre>
+
+  <h3>OpenAI embeddings (API)</h3>
+  <pre><span class="hl-key">from</span> openai <span class="hl-key">import</span> OpenAI
+client = OpenAI()
+
+response = client.embeddings.create(
+    model=<span class="hl-str">"text-embedding-3-small"</span>,
+    input=[<span class="hl-str">"first text"</span>, <span class="hl-str">"second text"</span>],
+)
+vectors = [d.embedding <span class="hl-key">for</span> d <span class="hl-key">in</span> response.data]</pre>
+
+  <h3>Cosine similarity from scratch</h3>
+  <pre><span class="hl-key">import</span> numpy <span class="hl-key">as</span> np
+
+<span class="hl-key">def</span> <span class="hl-fn">cosine</span>(a, b):
+    <span class="hl-key">return</span> np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b))</pre>
+
+  <h3>BM25 sparse retrieval</h3>
+  <pre><span class="hl-key">from</span> rank_bm25 <span class="hl-key">import</span> BM25Okapi
+
+corpus = [
+    <span class="hl-str">"machine learning models require training data"</span>,
+    <span class="hl-str">"deep neural networks learn representations"</span>,
+    <span class="hl-str">"Python is popular for data science"</span>,
+]
+tokenized = [doc.split() <span class="hl-key">for</span> doc <span class="hl-key">in</span> corpus]
+bm25 = BM25Okapi(tokenized)
+
+query = <span class="hl-str">"neural network training"</span>
+scores = bm25.get_scores(query.split())
+<span class="hl-com"># array([0.44, 0.38, 0.0]) — keyword overlap drives scores</span></pre>
+
+  <h3>Hybrid retrieval with RRF</h3>
+  <pre><span class="hl-key">def</span> <span class="hl-fn">reciprocal_rank_fusion</span>(sparse_ranks, dense_ranks, k=<span class="hl-num">60</span>):
+    scores = {}
+    <span class="hl-key">for</span> rank, doc_id <span class="hl-key">in</span> enumerate(sparse_ranks):
+        scores[doc_id] = scores.get(doc_id, <span class="hl-num">0</span>) + <span class="hl-num">1</span> / (k + rank)
+    <span class="hl-key">for</span> rank, doc_id <span class="hl-key">in</span> enumerate(dense_ranks):
+        scores[doc_id] = scores.get(doc_id, <span class="hl-num">0</span>) + <span class="hl-num">1</span> / (k + rank)
+    <span class="hl-key">return</span> sorted(scores, key=<span class="hl-key">lambda</span> x: scores[x], reverse=<span class="hl-key">True</span>)</pre>
+
+  <div class="pnnav">
+    <a href="02-chunking.html">
+      <div class="label">← Previous</div>
+      <div class="title">02 · Chunking</div>
+    </a>
+    <a href="04-vector-databases.html" class="next">
+      <div class="label">Next →</div>
+      <div class="title">04 · Vector DBs</div>
+    </a>
+  </div>
+
+</div>
+
+<div class="footer">
+  rag.lab · 03 · embedding
+</div>
+
+<script>
+// ── EMBED SPACE ────────────────────────────────────────────────────
+const EMBED_POINTS = [
+  {x: 0.18, y: 0.22, label: "machine learning", group: 0},
+  {x: 0.22, y: 0.28, label: "deep learning", group: 0},
+  {x: 0.15, y: 0.32, label: "neural network", group: 0},
+  {x: 0.25, y: 0.18, label: "training data", group: 0},
+  {x: 0.28, y: 0.30, label: "gradient descent", group: 0},
+  {x: 0.62, y: 0.20, label: "Python language", group: 1},
+  {x: 0.68, y: 0.28, label: "Java compiler", group: 1},
+  {x: 0.72, y: 0.18, label: "Rust memory safety", group: 1},
+  {x: 0.65, y: 0.32, label: "for loop syntax", group: 1},
+  {x: 0.45, y: 0.65, label: "cooking pasta", group: 2},
+  {x: 0.52, y: 0.72, label: "Italian recipe", group: 2},
+  {x: 0.48, y: 0.78, label: "baking bread", group: 2},
+  {x: 0.42, y: 0.70, label: "tomato sauce", group: 2},
+  {x: 0.82, y: 0.72, label: "marathon training", group: 3},
+  {x: 0.78, y: 0.78, label: "yoga practice", group: 3},
+  {x: 0.85, y: 0.68, label: "weight lifting", group: 3},
+  {x: 0.15, y: 0.82, label: "stock market", group: 4},
+  {x: 0.22, y: 0.78, label: "interest rate", group: 4},
+  {x: 0.18, y: 0.88, label: "bond yield", group: 4},
+];
+const GROUP_COLORS = ['#C84B31','#2C7A7A','#B8862F','#4A6B3A','#6B4FA8'];
+const GROUP_LABELS = ['ML / AI','Programming','Food','Fitness','Finance'];
+
+function renderEmbedSpace(highlightIdx = -1) {
+  const svg = document.getElementById('embed-svg');
+  const W = 700, H = 380;
+  let html = '';
+  // grid
+  for (let i = 1; i < 5; i++) { const y=(H/5)*i; html+=`<line x1="0" y1="${y}" x2="${W}" y2="${y}" stroke="#E5E1D8" stroke-width="0.5" opacity="0.4"/>`; }
+  for (let i = 1; i < 7; i++) { const x=(W/7)*i; html+=`<line x1="${x}" y1="0" x2="${x}" y2="${H}" stroke="#E5E1D8" stroke-width="0.5" opacity="0.4"/>`; }
+  // cluster hulls
+  const groups = {};
+  EMBED_POINTS.forEach((p,i)=>{ (groups[p.group]=groups[p.group]||[]).push(p); });
+  Object.entries(groups).forEach(([g,pts])=>{
+    const cx=pts.reduce((s,p)=>s+p.x,0)/pts.length*W;
+    const cy=pts.reduce((s,p)=>s+p.y,0)/pts.length*H;
+    const r=pts.reduce((mx,p)=>Math.max(mx,Math.hypot(p.x*W-cx,p.y*H-cy)),0)+18;
+    html+=`<circle cx="${cx}" cy="${cy}" r="${r}" fill="${GROUP_COLORS[g]}" opacity="0.07"/>`;
+    html+=`<text x="${cx}" y="${cy+r+14}" text-anchor="middle" font-family="var(--sans)" font-size="11" fill="${GROUP_COLORS[g]}" opacity="0.7">${GROUP_LABELS[g]}</text>`;
+  });
+  // connection lines for highlighted
+  if (highlightIdx >= 0) {
+    const target = EMBED_POINTS[highlightIdx];
+    const dists = EMBED_POINTS.map((p,i)=>({i,d:Math.hypot(p.x-target.x,p.y-target.y)})).filter(o=>o.i!==highlightIdx).sort((a,b)=>a.d-b.d);
+    dists.slice(0,3).forEach(n=>{
+      const p=EMBED_POINTS[n.i];
+      html+=`<line x1="${target.x*W}" y1="${target.y*H}" x2="${p.x*W}" y2="${p.y*H}" stroke="#C84B31" stroke-width="1.5" stroke-dasharray="4 3" opacity="0.6"/>`;
+    });
+  }
+  EMBED_POINTS.forEach((p,i)=>{
+    const cx=p.x*W,cy=p.y*H,isH=i===highlightIdx,r=isH?9:6;
+    html+=`<g style="cursor:pointer" onclick="selectPoint(${i})">
+      <circle cx="${cx}" cy="${cy}" r="${r+4}" fill="${GROUP_COLORS[p.group]}" opacity="0.15"/>
+      <circle cx="${cx}" cy="${cy}" r="${r}" fill="${GROUP_COLORS[p.group]}" stroke="${isH?'#1A1A1A':'transparent'}" stroke-width="2"/>
+      <text x="${cx+r+5}" y="${cy+4}" font-family="var(--sans)" font-size="11" fill="#5C5852">${p.label}</text>
+    </g>`;
+  });
+  svg.innerHTML = html;
+}
+
+function selectPoint(i) {
+  renderEmbedSpace(i);
+  const target = EMBED_POINTS[i];
+  const dists = EMBED_POINTS.map((p,idx)=>({i:idx,d:Math.hypot(p.x-target.x,p.y-target.y),label:p.label})).filter(o=>o.i!==i).sort((a,b)=>a.d-b.d);
+  const nearest = dists.slice(0,3).map(n=>`"${n.label}" (${(1-n.d).toFixed(2)})`).join(', ');
+  document.getElementById('embed-info').innerHTML=`<strong style="color:var(--ink);">${target.label}</strong> → nearest: ${nearest}`;
+}
+renderEmbedSpace();
+
+// ── DIST METRICS ───────────────────────────────────────────────────
+let vA = {x:200,y:160}, vB = {x:480,y:220};
+const ORIGIN = {x:80,y:280};
+let dragging = null;
+
+function renderDist() {
+  const svg = document.getElementById('dist-svg');
+  const W=700,H=320;
+  const aDx=vA.x-ORIGIN.x,aDy=ORIGIN.y-vA.y;
+  const bDx=vB.x-ORIGIN.x,bDy=ORIGIN.y-vB.y;
+  const aMag=Math.hypot(aDx,aDy),bMag=Math.hypot(bDx,bDy);
+  const dot=aDx*bDx+aDy*bDy;
+  const cos=dot/(aMag*bMag);
+  const euc=Math.hypot(vA.x-vB.x,vA.y-vB.y);
+  const angle=Math.acos(Math.max(-1,Math.min(1,cos)))*180/Math.PI;
+
+  let html=`<rect width="${W}" height="${H}" fill="transparent"/>`;
+  html+=`<line x1="${ORIGIN.x}" y1="20" x2="${ORIGIN.x}" y2="${H-20}" stroke="#D4CFC2" stroke-width="0.5"/>`;
+  html+=`<line x1="20" y1="${ORIGIN.y}" x2="${W-20}" y2="${ORIGIN.y}" stroke="#D4CFC2" stroke-width="0.5"/>`;
+  html+=`<defs><marker id="ah1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#C84B31"/></marker><marker id="ah2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#2C7A7A"/></marker></defs>`;
+  const a1=Math.atan2(-(vA.y-ORIGIN.y),vA.x-ORIGIN.x),a2=Math.atan2(-(vB.y-ORIGIN.y),vB.x-ORIGIN.x);
+  const arcR=40;
+  const s1x=ORIGIN.x+arcR*Math.cos(a1),s1y=ORIGIN.y-arcR*Math.sin(a1);
+  const e1x=ORIGIN.x+arcR*Math.cos(a2),e1y=ORIGIN.y-arcR*Math.sin(a2);
+  let diff=a2-a1; while(diff>Math.PI)diff-=2*Math.PI; while(diff<-Math.PI)diff+=2*Math.PI;
+  const la=Math.abs(diff)>Math.PI?1:0, sw=diff>0?0:1;
+  html+=`<path d="M ${s1x} ${s1y} A ${arcR} ${arcR} 0 ${la} ${sw} ${e1x} ${e1y}" fill="none" stroke="#B8862F" stroke-width="1.5"/>`;
+  const ma=a1+diff/2;
+  html+=`<text x="${ORIGIN.x+(arcR+14)*Math.cos(ma)}" y="${ORIGIN.y-(arcR+14)*Math.sin(ma)+4}" text-anchor="middle" font-family="var(--mono)" font-size="11" fill="#B8862F">θ=${Math.round(angle)}°</text>`;
+  html+=`<line x1="${vA.x}" y1="${vA.y}" x2="${vB.x}" y2="${vB.y}" stroke="#8A8680" stroke-width="1" stroke-dasharray="4 4"/>`;
+  const mx=(vA.x+vB.x)/2,my=(vA.y+vB.y)/2;
+  html+=`<text x="${mx+8}" y="${my-4}" font-family="var(--mono)" font-size="10" fill="#8A8680">L2=${euc.toFixed(0)}</text>`;
+  html+=`<line x1="${ORIGIN.x}" y1="${ORIGIN.y}" x2="${vA.x}" y2="${vA.y}" stroke="#C84B31" stroke-width="2.5" marker-end="url(#ah1)"/>`;
+  html+=`<line x1="${ORIGIN.x}" y1="${ORIGIN.y}" x2="${vB.x}" y2="${vB.y}" stroke="#2C7A7A" stroke-width="2.5" marker-end="url(#ah2)"/>`;
+  html+=`<circle cx="${vA.x}" cy="${vA.y}" r="9" fill="#C84B31" stroke="white" stroke-width="2" style="cursor:grab" data-pt="A"/>`;
+  html+=`<text x="${vA.x+12}" y="${vA.y-8}" font-family="var(--serif)" font-style="italic" font-size="14" fill="#C84B31">A</text>`;
+  html+=`<circle cx="${vB.x}" cy="${vB.y}" r="9" fill="#2C7A7A" stroke="white" stroke-width="2" style="cursor:grab" data-pt="B"/>`;
+  html+=`<text x="${vB.x+12}" y="${vB.y-8}" font-family="var(--serif)" font-style="italic" font-size="14" fill="#2C7A7A">B</text>`;
+  html+=`<text x="${ORIGIN.x-6}" y="${ORIGIN.y+14}" text-anchor="end" font-family="var(--mono)" font-size="10" fill="#8A8680">O</text>`;
+  svg.innerHTML=html;
+  document.getElementById('m-cos').textContent=cos.toFixed(3);
+  document.getElementById('m-dot').textContent=Math.round(dot/100);
+  document.getElementById('m-euc').textContent=Math.round(euc);
+  document.getElementById('m-ang').textContent=Math.round(angle)+'°';
+}
+
+function svgPoint(evt, id) {
+  const svg=document.getElementById(id||'dist-svg');
+  const pt=svg.createSVGPoint();
+  pt.x=evt.clientX; pt.y=evt.clientY;
+  return pt.matrixTransform(svg.getScreenCTM().inverse());
+}
+const distSvg=document.getElementById('dist-svg');
+distSvg.addEventListener('mousedown',e=>{ const t=e.target.closest('[data-pt]'); if(t){dragging=t.getAttribute('data-pt'); distSvg.style.cursor='grabbing';} });
+distSvg.addEventListener('mousemove',e=>{ if(!dragging)return; const pt=svgPoint(e,'dist-svg'); const v=dragging==='A'?vA:vB; v.x=Math.max(20,Math.min(680,pt.x)); v.y=Math.max(20,Math.min(300,pt.y)); renderDist(); });
+window.addEventListener('mouseup',()=>{ dragging=null; distSvg.style.cursor='grab'; });
+distSvg.addEventListener('touchstart',e=>{ const t=e.target.closest('[data-pt]'); if(t){dragging=t.getAttribute('data-pt'); e.preventDefault();} });
+distSvg.addEventListener('touchmove',e=>{ if(!dragging)return; const pt=svgPoint(e.touches[0],'dist-svg'); const v=dragging==='A'?vA:vB; v.x=Math.max(20,Math.min(680,pt.x)); v.y=Math.max(20,Math.min(300,pt.y)); renderDist(); e.preventDefault(); });
+window.addEventListener('touchend',()=>{ dragging=null; });
+renderDist();
+
+// ── SCALE DEMO ─────────────────────────────────────────────────────
+function renderScaleSvg() {
+  const s = parseInt(document.getElementById('scale-slider').value)/10;
+  document.getElementById('scale-val').textContent = s.toFixed(1)+'×';
+  const svg = document.getElementById('scale-svg');
+  const W=700,H=220,ox=80,oy=170;
+  // fixed A vector
+  const ax=220,ay=60; // direction
+  // B vector same direction, scaled
+  const bx=Math.round(ax*s/5),by=Math.round(ay*s/5);
+  const bex=ox+bx,bey=oy-by;
+  const aex=ox+ax,aey=oy-ay;
+
+  const aDx=ax,aDy=ay,bDx=bx,bDy=by;
+  const aMag=Math.hypot(aDx,aDy),bMag=Math.hypot(bDx,bDy)||0.001;
+  const dot=(aDx*bDx+aDy*bDy);
+  const cos=dot/(aMag*bMag);
+  const euc=Math.hypot(aex-bex,aey-bey);
+
+  document.getElementById('sc-cos').textContent=cos.toFixed(3);
+  document.getElementById('sc-dot').textContent=Math.round(dot/100);
+  document.getElementById('sc-euc').textContent=Math.round(euc);
+
+  let html=`<rect width="${W}" height="${H}" fill="transparent"/>`;
+  html+=`<line x1="20" y1="${oy}" x2="${W-20}" y2="${oy}" stroke="#D4CFC2" stroke-width="0.5"/>`;
+  html+=`<line x1="${ox}" y1="10" x2="${ox}" y2="${H-10}" stroke="#D4CFC2" stroke-width="0.5"/>`;
+  html+=`<defs><marker id="sha1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#C84B31"/></marker><marker id="sha2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#2C7A7A"/></marker></defs>`;
+  html+=`<line x1="${ox}" y1="${oy}" x2="${aex}" y2="${aey}" stroke="#C84B31" stroke-width="2.5" marker-end="url(#sha1)"/>`;
+  html+=`<text x="${aex+8}" y="${aey}" font-family="var(--serif)" font-style="italic" font-size="13" fill="#C84B31">A (fixed)</text>`;
+  if(bMag>2){
+    html+=`<line x1="${ox}" y1="${oy}" x2="${bex}" y2="${bey}" stroke="#2C7A7A" stroke-width="2.5" marker-end="url(#sha2)"/>`;
+    html+=`<text x="${bex+8}" y="${bey}" font-family="var(--serif)" font-style="italic" font-size="13" fill="#2C7A7A">B (${s.toFixed(1)}×)</text>`;
+  }
+  html+=`<circle cx="${ox}" cy="${oy}" r="5" fill="#8A8680"/>`;
+  html+=`<text x="${ox-8}" y="${oy+14}" text-anchor="end" font-family="var(--mono)" font-size="10" fill="#8A8680">O</text>`;
+  // cosine annotation
+  html+=`<text x="420" y="40" font-family="var(--mono)" font-size="12" fill="#C84B31">cosine = ${cos.toFixed(3)} (constant)</text>`;
+  html+=`<text x="420" y="58" font-family="var(--mono)" font-size="12" fill="#2C7A7A">dot changes with scale</text>`;
+  svg.innerHTML=html;
+}
+document.getElementById('scale-slider').addEventListener('input',renderScaleSvg);
+renderScaleSvg();
+
+// ── 3D SPACE VIZ ────────────────────────────────────────────────────
+const SPACE3D_WORDS = [
+  {name:'cat',    alive:1.0,big:0.2,danger:0.1},
+  {name:'tiger',  alive:1.0,big:0.8,danger:0.95},
+  {name:'rock',   alive:0.0,big:0.4,danger:0.05},
+  {name:'volcano',alive:0.0,big:0.9,danger:0.99},
+  {name:'rabbit', alive:1.0,big:0.1,danger:0.02},
+  {name:'shark',  alive:1.0,big:0.7,danger:0.9},
+  {name:'pebble', alive:0.0,big:0.05,danger:0.01},
+  {name:'mountain',alive:0.0,big:1.0,danger:0.3},
+];
+const WORD_COLORS=['#C84B31','#C84B31','#2C7A7A','#2C7A7A','#C84B31','#C84B31','#2C7A7A','#2C7A7A'];
+
+function render3DSpace() {
+  const alive=parseInt(document.getElementById('ax-alive').value)/100;
+  const big=parseInt(document.getElementById('ax-big').value)/100;
+  const danger=parseInt(document.getElementById('ax-danger').value)/100;
+  document.getElementById('vx-alive').textContent=alive.toFixed(2);
+  document.getElementById('vx-big').textContent=big.toFixed(2);
+  document.getElementById('vx-danger').textContent=danger.toFixed(2);
+
+  const user={name:'your word',alive,big,danger};
+  const allWords=[...SPACE3D_WORDS,user];
+
+  // isometric projection
+  const project=(a,b,d)=>{
+    const ix=a*200+b*0-d*80;
+    const iy=-a*80+b*0+d*100;
+    return {x:ix+120,y:iy+180};
+  };
+
+  const svg=document.getElementById('space3d-svg');
+  const W=700,H=320;
+  let html=`<rect width="${W}" height="${H}" fill="transparent"/>`;
+
+  // axes
+  const O=project(0,0,0),Xa=project(1,0,0),Ya=project(0,1,0),Za=project(0,0,1);
+  html+=`<defs><marker id="ax1" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="4" markerHeight="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#C84B31"/></marker><marker id="ax2" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="4" markerHeight="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#2C7A7A"/></marker><marker id="ax3" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="4" markerHeight="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#B8862F"/></marker></defs>`;
+  html+=`<line x1="${O.x}" y1="${O.y}" x2="${Xa.x}" y2="${Xa.y}" stroke="#C84B31" stroke-width="1.5" marker-end="url(#ax1)"/>`;
+  html+=`<text x="${Xa.x+4}" y="${Xa.y+4}" font-family="var(--mono)" font-size="11" fill="#C84B31">Alive</text>`;
+  html+=`<line x1="${O.x}" y1="${O.y}" x2="${Ya.x}" y2="${Ya.y}" stroke="#2C7A7A" stroke-width="1.5" marker-end="url(#ax2)"/>`;
+  html+=`<text x="${Ya.x+4}" y="${Ya.y+4}" font-family="var(--mono)" font-size="11" fill="#2C7A7A">Big</text>`;
+  html+=`<line x1="${O.x}" y1="${O.y}" x2="${Za.x}" y2="${Za.y}" stroke="#B8862F" stroke-width="1.5" marker-end="url(#ax3)"/>`;
+  html+=`<text x="${Za.x+4}" y="${Za.y+4}" font-family="var(--mono)" font-size="11" fill="#B8862F">Dangerous</text>`;
+
+  // plot known words
+  SPACE3D_WORDS.forEach((w,i)=>{
+    const p=project(w.alive,w.big,w.danger);
+    html+=`<circle cx="${p.x+350}" cy="${p.y}" r="5" fill="${WORD_COLORS[i]}" opacity="0.8"/>`;
+    html+=`<text x="${p.x+358}" y="${p.y+4}" font-family="var(--sans)" font-size="11" fill="#5C5852">${w.name}</text>`;
+  });
+  // user point
+  const up=project(user.alive,user.big,user.danger);
+  html+=`<circle cx="${up.x+350}" cy="${up.y}" r="8" fill="#6B4FA8" stroke="white" stroke-width="2"/>`;
+  html+=`<text x="${up.x+362}" y="${up.y+4}" font-family="var(--sans)" font-size="12" fill="#6B4FA8" font-weight="500">your word</text>`;
+
+  // find nearest
+  const dists=SPACE3D_WORDS.map(w=>({name:w.name,d:Math.hypot(w.alive-user.alive,w.big-user.big,w.danger-user.danger)})).sort((a,b)=>a.d-b.d);
+  const nn=dists[0];
+  const np=project(SPACE3D_WORDS.find(w=>w.name===nn.name).alive,SPACE3D_WORDS.find(w=>w.name===nn.name).big,SPACE3D_WORDS.find(w=>w.name===nn.name).danger);
+  html+=`<line x1="${up.x+350}" y1="${up.y}" x2="${np.x+350}" y2="${np.y}" stroke="#6B4FA8" stroke-width="1.5" stroke-dasharray="4 3" opacity="0.6"/>`;
+
+  svg.innerHTML=html;
+  document.getElementById('space3d-info').textContent=`Nearest word: "${nn.name}" (distance=${nn.d.toFixed(2)})`;
+}
+['ax-alive','ax-big','ax-danger'].forEach(id=>document.getElementById(id).addEventListener('input',render3DSpace));
+render3DSpace();
+
+// ── SPARSE VIZ ─────────────────────────────────────────────────────
+function renderSparseSvg() {
+  const vocab=['the','cat','neural','networks','learn','patterns','sat','mat','Python','data','code','model'];
+  const active={'neural':0.82,'networks':0.75,'learn':0.61,'patterns':0.54};
+  const svg=document.getElementById('sparse-svg');
+  const W=700,H=120,bw=W/vocab.length;
+  let html=`<rect width="${W}" height="${H}" fill="transparent"/>`;
+  vocab.forEach((w,i)=>{
+    const val=active[w]||0;
+    const bh=val*(H-40);
+    const x=i*bw,barY=H-30-bh;
+    html+=`<rect x="${x+4}" y="${barY}" width="${bw-8}" height="${bh||2}" fill="${val>0?'#C84B31':'#E5E1D8'}" rx="2"/>`;
+    html+=`<text x="${x+bw/2}" y="${H-14}" text-anchor="middle" font-family="var(--mono)" font-size="10" fill="${val>0?'#C84B31':'#8A8680'}">${w}</text>`;
+    if(val>0) html+=`<text x="${x+bw/2}" y="${barY-4}" text-anchor="middle" font-family="var(--mono)" font-size="10" fill="#C84B31">${val.toFixed(2)}</text>`;
+  });
+  svg.innerHTML=html;
+}
+renderSparseSvg();
+
+// ── DENSE VIZ ──────────────────────────────────────────────────────
+function renderDenseSvg() {
+  const svg=document.getElementById('dense-svg');
+  const N=60, W=700, H=120;
+  const bw=W/N;
+  // reproducible pseudo-random pattern
+  const vals=Array.from({length:N},(_,i)=>Math.sin(i*0.7+0.3)*0.6+Math.cos(i*0.4)*0.3+Math.sin(i*1.1)*0.2);
+  let html=`<rect width="${W}" height="${H}" fill="transparent"/>`;
+  const mid=H/2;
+  vals.forEach((v,i)=>{
+    const bh=Math.abs(v)*(H/2-8);
+    const x=i*bw,isPos=v>0;
+    html+=`<rect x="${x+1}" y="${isPos?mid-bh:mid}" width="${bw-2}" height="${bh||1}" fill="${isPos?'#2C7A7A':'#C84B31'}" rx="1" opacity="0.85"/>`;
+  });
+  html+=`<line x1="0" y1="${mid}" x2="${W}" y2="${mid}" stroke="#D4CFC2" stroke-width="0.5"/>`;
+  html+=`<text x="8" y="14" font-family="var(--mono)" font-size="10" fill="#2C7A7A">positive</text>`;
+  html+=`<text x="8" y="${H-6}" font-family="var(--mono)" font-size="10" fill="#C84B31">negative</text>`;
+  svg.innerHTML=html;
+}
+renderDenseSvg();
+
+// ── TF-IDF HEATMAP ─────────────────────────────────────────────────
+function renderTfIdf() {
+  const docs=[
+    {name:'Doc 1 (ML)',    words:{neural:2,network:1,learns:1,the:3,is:2,data:1,model:2,training:1}},
+    {name:'Doc 2 (Food)',  words:{recipe:2,pasta:2,cook:1,the:4,is:1,sauce:2,tomato:1,add:1}},
+    {name:'Doc 3 (Mixed)', words:{neural:1,recipe:1,the:2,model:1,cook:1,data:2,is:1,training:1}},
+  ];
+  const allWords=['neural','network','recipe','pasta','training','model','data','cook','the','is'];
+  // compute idf
+  const df={};
+  allWords.forEach(w=>{ df[w]=docs.filter(d=>d.words[w]>0).length; });
+  const N=docs.length;
+  const idf={};
+  allWords.forEach(w=>{ idf[w]=Math.log((N+1)/(df[w]+1))+1; });
+  // tf-idf
+  const tfidf=docs.map(d=>{
+    const total=Object.values(d.words).reduce((s,v)=>s+v,0);
+    return allWords.map(w=>{ const tf=(d.words[w]||0)/total; return tf*idf[w]; });
+  });
+  const max=tfidf.flat().reduce((m,v)=>Math.max(m,v),0);
+
+  const cellW=56,cellH=34,leftPad=90,topPad=28;
+  const svgW=leftPad+allWords.length*cellW+20;
+  const svgH=topPad+docs.length*cellH+24;
+  let html=`<table style="border-collapse:collapse;font-size:12px;font-family:var(--mono);width:100%"><thead><tr><th style="padding:6px 8px;text-align:left;color:var(--ink-soft);font-weight:400;"></th>`;
+  allWords.forEach(w=>{ html+=`<th style="padding:6px 4px;color:var(--ink-soft);font-weight:400;letter-spacing:.03em;font-size:11px;">${w}</th>`; });
+  html+=`</tr></thead><tbody>`;
+  docs.forEach((d,i)=>{
+    html+=`<tr><td style="padding:6px 8px;color:var(--ink);font-size:12px;white-space:nowrap;">${d.name}</td>`;
+    tfidf[i].forEach((v,j)=>{
+      const pct=v/max;
+      const r=Math.round(200-pct*170),g=Math.round(75+pct*20),b=Math.round(49+pct*10);
+      const bg=v<0.01?'var(--bg-subtle)':`rgba(${200-pct*170},${75+pct*30},${49+pct*10},${0.15+pct*0.7})`;
+      const fg=pct>0.5?'white':'var(--ink)';
+      html+=`<td style="padding:4px;text-align:center;background:${bg};color:${fg};border-radius:3px;font-size:11px;">${v<0.005?'—':v.toFixed(3)}</td>`;
+    });
+    html+=`</tr>`;
+  });
+  html+=`</tbody></table>`;
+  document.getElementById('tfidf-table').innerHTML=html;
+}
+renderTfIdf();
+
+// ── HEATMAP (DIMENSION ACTIVATIONS) ────────────────────────────────
+function renderHeatmap() {
+  const sentences=[
+    'Machine learning trains models on data',
+    'Deep neural networks learn representations',
+    'I cooked pasta with tomato sauce tonight',
+    'The Italian recipe uses fresh basil',
+    'Interest rates affect bond yields',
+  ];
+  const seed=[[0.8,0.7,0.1,0.9,0.2,0.6,0.8,0.7,0.1,0.3,0.4,0.2,0.1,0.2,0.3,0.1,0.9,0.8,0.7,0.6,0.1,0.2,0.3,0.1,0.4,0.3,0.2,0.1,0.5,0.3,0.2,0.1],
+              [0.7,0.8,0.2,0.8,0.3,0.7,0.7,0.6,0.2,0.2,0.3,0.3,0.2,0.1,0.2,0.2,0.8,0.9,0.6,0.7,0.2,0.1,0.2,0.2,0.3,0.4,0.1,0.2,0.4,0.2,0.3,0.2],
+              [0.1,0.2,0.9,0.1,0.8,0.1,0.2,0.1,0.9,0.8,0.7,0.6,0.8,0.9,0.7,0.8,0.1,0.2,0.1,0.1,0.7,0.8,0.9,0.8,0.2,0.1,0.1,0.2,0.1,0.2,0.1,0.2],
+              [0.2,0.1,0.8,0.2,0.9,0.2,0.1,0.2,0.8,0.9,0.6,0.7,0.7,0.8,0.8,0.7,0.2,0.1,0.2,0.2,0.8,0.7,0.8,0.9,0.1,0.2,0.2,0.1,0.2,0.1,0.2,0.1],
+              [0.3,0.2,0.3,0.2,0.3,0.4,0.3,0.3,0.2,0.3,0.2,0.4,0.3,0.3,0.3,0.3,0.3,0.3,0.3,0.4,0.3,0.3,0.3,0.3,0.8,0.9,0.8,0.9,0.7,0.8,0.9,0.8]];
+  const N=32,svg=document.getElementById('heatmap-svg'),W=700,H=260;
+  const labelW=200,cellW=(W-labelW)/N,cellH=36,topPad=28;
+  let html=`<rect width="${W}" height="${H}" fill="transparent"/>`;
+  // col labels (every 4)
+  for(let j=0;j<N;j+=4){
+    const x=labelW+(j+2)*cellW;
+    html+=`<text x="${x}" y="18" text-anchor="middle" font-family="var(--mono)" font-size="9" fill="#8A8680">d${j}</text>`;
+  }
+  sentences.forEach((s,i)=>{
+    const y=topPad+i*cellH;
+    html+=`<text x="${labelW-6}" y="${y+cellH/2+4}" text-anchor="end" font-family="var(--sans)" font-size="11" fill="#5C5852">${s.substring(0,26)}…</text>`;
+    for(let j=0;j<N;j++){
+      const v=seed[i][j];
+      const alpha=0.1+v*0.85;
+      const col=i<2?`rgba(200,75,49,${alpha})`:i<4?`rgba(44,122,122,${alpha})`:`rgba(184,134,47,${alpha})`;
+      html+=`<rect x="${labelW+j*cellW+1}" y="${y+2}" width="${cellW-2}" height="${cellH-4}" fill="${col}" rx="2"/>`;
+    }
+  });
+  // group brackets
+  [[0,1,'#C84B31','ML cluster'],[2,3,'#2C7A7A','Food cluster'],[4,4,'#B8862F','Finance']].forEach(([s,e,c,lab])=>{
+    const y1=topPad+s*cellH+2,y2=topPad+e*cellH+cellH-2;
+    html+=`<rect x="${W-12}" y="${y1}" width="6" height="${y2-y1}" fill="${c}" rx="2" opacity="0.6"/>`;
+    html+=`<text x="${W-4}" y="${(y1+y2)/2+4}" font-family="var(--mono)" font-size="9" fill="${c}" transform="rotate(90,${W-4},${(y1+y2)/2+4})" text-anchor="middle">${lab}</text>`;
+  });
+  svg.innerHTML=html;
+}
+renderHeatmap();
+
+// ── ANALOGY VIZ ────────────────────────────────────────────────────
+function renderAnalogy() {
+  const svg=document.getElementById('analogy-svg');
+  const W=700,H=300;
+  const points={
+    man:    {x:160,y:220},
+    woman:  {x:280,y:220},
+    king:   {x:160,y:100},
+    queen:  {x:280,y:100},
+    result: {x:282,y:102},
+  };
+  let html=`<rect width="${W}" height="${H}" fill="transparent"/>`;
+  // grid
+  for(let i=1;i<8;i++) html+=`<line x1="${i*W/8}" y1="0" x2="${i*W/8}" y2="${H}" stroke="#E5E1D8" stroke-width="0.4" opacity="0.4"/>`;
+  for(let i=1;i<6;i++) html+=`<line x1="0" y1="${i*H/6}" x2="${W}" y2="${i*H/6}" stroke="#E5E1D8" stroke-width="0.4" opacity="0.4"/>`;
+
+  html+=`<defs>
+    <marker id="an1" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#C84B31"/></marker>
+    <marker id="an2" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#2C7A7A"/></marker>
+    <marker id="an3" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#B8862F"/></marker>
+    <marker id="an4" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#6B4FA8" stroke-dasharray="4 2"/></marker>
+  </defs>`;
+
+  // parallelogram edges
+  // man → woman (gender vector)
+  html+=`<line x1="${points.man.x}" y1="${points.man.y}" x2="${points.woman.x-8}" y2="${points.woman.y}" stroke="#C84B31" stroke-width="2" marker-end="url(#an1)"/>`;
+  html+=`<text x="${(points.man.x+points.woman.x)/2}" y="${points.man.y+18}" text-anchor="middle" font-family="var(--mono)" font-size="11" fill="#C84B31">gender offset</text>`;
+  // king → queen (same offset)
+  html+=`<line x1="${points.king.x}" y1="${points.king.y}" x2="${points.queen.x-8}" y2="${points.queen.y}" stroke="#C84B31" stroke-width="2" marker-end="url(#an1)"/>`;
+  // man → king (royalty vector)
+  html+=`<line x1="${points.man.x}" y1="${points.man.y-8}" x2="${points.king.x}" y2="${points.king.y+8}" stroke="#2C7A7A" stroke-width="2" marker-end="url(#an2)"/>`;
+  html+=`<text x="${points.man.x-14}" y="${(points.man.y+points.king.y)/2}" text-anchor="end" font-family="var(--mono)" font-size="11" fill="#2C7A7A">royalty</text>`;
+  // woman → queen (same royalty)
+  html+=`<line x1="${points.woman.x}" y1="${points.woman.y-8}" x2="${points.queen.x}" y2="${points.queen.y+8}" stroke="#2C7A7A" stroke-width="2" marker-end="url(#an2)"/>`;
+  // dashed result
+  html+=`<circle cx="${points.result.x+8}" cy="${points.result.y}" r="22" fill="#6B4FA8" opacity="0.12"/>`;
+
+  // dots
+  [['man','#B83A3A',1],['woman','#B83A3A',1],['king','#2C7A7A',1],['queen','#6B4FA8',1]].forEach(([name,col,s])=>{
+    const p=points[name];
+    html+=`<circle cx="${p.x}" cy="${p.y}" r="10" fill="${col}" opacity="0.85"/>`;
+    html+=`<text x="${p.x}" y="${p.y+4}" text-anchor="middle" font-family="var(--serif)" font-style="italic" font-size="12" fill="white">${name}</text>`;
+  });
+
+  // formula
+  html+=`<text x="430" y="80" font-family="var(--mono)" font-size="13" fill="#6B4FA8">king − man + woman ≈ queen</text>`;
+  html+=`<text x="430" y="100" font-family="var(--mono)" font-size="11" fill="#8A8680">parallelogram property holds</text>`;
+
+  // legend box
+  html+=`<rect x="420" y="120" width="240" height="100" rx="6" fill="var(--bg-elevated)" stroke="var(--border)"/>`;
+  html+=`<text x="434" y="140" font-family="var(--mono)" font-size="10" fill="#8A8680">OTHER ANALOGIES</text>`;
+  [['Paris − France + Germany → Berlin','#C84B31'],['walk → walked ≈ run → ran','#2C7A7A'],['big → bigger ≈ cold → colder','#B8862F']].forEach(([t,c],i)=>{
+    html+=`<text x="434" y="${158+i*18}" font-family="var(--mono)" font-size="11" fill="${c}">${t}</text>`;
+  });
+  svg.innerHTML=html;
+}
+renderAnalogy();
+
+// ── CONTEXT SVG ─────────────────────────────────────────────────────
+function renderContextSvg() {
+  const svg=document.getElementById('context-svg');
+  const W=700,H=160;
+  let html=`<rect width="${W}" height="${H}" fill="transparent"/>`;
+  // Word2Vec: one fixed point for "bank"
+  html+=`<text x="80" y="30" text-anchor="middle" font-family="var(--mono)" font-size="10" fill="#8A8680" text-transform="uppercase">WORD2VEC</text>`;
+  html+=`<circle cx="80" cy="90" r="12" fill="#8A8680" opacity="0.5"/>`;
+  html+=`<text x="80" y="94" text-anchor="middle" font-family="var(--serif)" font-style="italic" font-size="11" fill="white">bank</text>`;
+  html+=`<text x="80" y="115" text-anchor="middle" font-family="var(--mono)" font-size="9" fill="#8A8680">same vector</text>`;
+  html+=`<text x="80" y="127" text-anchor="middle" font-family="var(--mono)" font-size="9" fill="#8A8680">both contexts</text>`;
+
+  // arrow
+  html+=`<line x1="130" y1="80" x2="200" y2="80" stroke="#D4CFC2" stroke-width="1" stroke-dasharray="4 3"/>`;
+  html+=`<text x="165" y="74" text-anchor="middle" font-family="var(--mono)" font-size="10" fill="#8A8680">context</text>`;
+
+  // BERT: two separate points
+  html+=`<text x="380" y="30" text-anchor="middle" font-family="var(--mono)" font-size="10" fill="#C84B31">BERT</text>`;
+  html+=`<circle cx="310" cy="70" r="14" fill="#C84B31" opacity="0.8"/>`;
+  html+=`<text x="310" y="74" text-anchor="middle" font-family="var(--serif)" font-style="italic" font-size="11" fill="white">bank</text>`;
+  html+=`<text x="310" y="95" text-anchor="middle" font-family="var(--mono)" font-size="9" fill="#C84B31">financial</text>`;
+  html+=`<circle cx="450" cy="115" r="14" fill="#2C7A7A" opacity="0.8"/>`;
+  html+=`<text x="450" y="119" text-anchor="middle" font-family="var(--serif)" font-style="italic" font-size="11" fill="white">bank</text>`;
+  html+=`<text x="450" y="140" text-anchor="middle" font-family="var(--mono)" font-size="9" fill="#2C7A7A">riverbank</text>`;
+
+  // distance line
+  html+=`<line x1="323" y1="78" x2="437" y2="108" stroke="#6B4FA8" stroke-width="1.5" stroke-dasharray="3 3"/>`;
+  html+=`<text x="390" y="85" text-anchor="middle" font-family="var(--mono)" font-size="10" fill="#6B4FA8" transform="rotate(18,390,85)">different vectors!</text>`;
+
+  // right panel explanation
+  html+=`<rect x="540" y="40" width="148" height="90" rx="6" fill="var(--bg-elevated)" stroke="var(--border)"/>`;
+  html+=`<text x="552" y="60" font-family="var(--mono)" font-size="10" fill="#8A8680">BERT reads whole</text>`;
+  html+=`<text x="552" y="74" font-family="var(--mono)" font-size="10" fill="#8A8680">sentence before</text>`;
+  html+=`<text x="552" y="88" font-family="var(--mono)" font-size="10" fill="#8A8680">embedding each</text>`;
+  html+=`<text x="552" y="102" font-family="var(--mono)" font-size="10" fill="#8A8680">word → context-</text>`;
+  html+=`<text x="552" y="116" font-family="var(--mono)" font-size="10" fill="#C84B31">aware vectors</text>`;
+  svg.innerHTML=html;
+}
+renderContextSvg();
+
+// ── SCATTER CHART ──────────────────────────────────────────────────
+function renderScatter() {
+  const models=[
+    {name:'MiniLM-L6',   quality:72, cost:0,    dim:384,  local:true},
+    {name:'BGE-small',   quality:74, cost:0,    dim:384,  local:true},
+    {name:'BGE-large',   quality:82, cost:0,    dim:1024, local:true},
+    {name:'nomic-embed', quality:78, cost:0,    dim:768,  local:true},
+    {name:'OAI-small',   quality:79, cost:0.02, dim:1536, local:false},
+    {name:'OAI-large',   quality:86, cost:0.13, dim:3072, local:false},
+    {name:'Cohere v3',   quality:85, cost:0.10, dim:1024, local:false},
+    {name:'Voyage AI',   quality:88, cost:0.12, dim:1024, local:false},
+  ];
+  const svg=document.getElementById('scatter-svg');
+  const W=700,H=320,pad={l:60,r:20,t:20,b:50};
+  const maxCost=0.15,minQ=65,maxQ=92;
+  const cx=(c)=>pad.l+(c/maxCost)*(W-pad.l-pad.r);
+  const cy=(q)=>H-pad.b-((q-minQ)/(maxQ-minQ))*(H-pad.t-pad.b);
+  const r=(d)=>Math.sqrt(d/3072)*20+6;
+  let html=`<rect width="${W}" height="${H}" fill="transparent"/>`;
+  // grid
+  [0,0.05,0.10,0.15].forEach(c=>{ const x=cx(c); html+=`<line x1="${x}" y1="${pad.t}" x2="${x}" y2="${H-pad.b}" stroke="#E5E1D8" stroke-width="0.5"/>`;
+    html+=`<text x="${x}" y="${H-pad.b+14}" text-anchor="middle" font-family="var(--mono)" font-size="10" fill="#8A8680">${c===0?'free':'$'+c}</text>`; });
+  [70,75,80,85,90].forEach(q=>{ const y=cy(q); html+=`<line x1="${pad.l}" y1="${y}" x2="${W-pad.r}" y2="${y}" stroke="#E5E1D8" stroke-width="0.5"/>`;
+    html+=`<text x="${pad.l-8}" y="${y+4}" text-anchor="end" font-family="var(--mono)" font-size="10" fill="#8A8680">${q}</text>`; });
+  html+=`<text x="${W/2}" y="${H-4}" text-anchor="middle" font-family="var(--mono)" font-size="11" fill="#8A8680">Cost per million tokens</text>`;
+  html+=`<text x="14" y="${H/2}" text-anchor="middle" font-family="var(--mono)" font-size="11" fill="#8A8680" transform="rotate(-90,14,${H/2})">MTEB Quality</text>`;
+  models.forEach(m=>{
+    const x=cx(m.cost),y=cy(m.quality),rv=r(m.dim);
+    const col=m.local?'#2C7A7A':'#C84B31';
+    html+=`<circle cx="${x}" cy="${y}" r="${rv}" fill="${col}" opacity="0.25" stroke="${col}" stroke-width="1.5"/>`;
+    html+=`<text x="${x}" y="${y-rv-4}" text-anchor="middle" font-family="var(--mono)" font-size="10" fill="${col}">${m.name}</text>`;
+  });
+  // legend
+  html+=`<circle cx="${W-120}" cy="38" r="7" fill="#2C7A7A" opacity="0.7"/>`;
+  html+=`<text x="${W-108}" y="43" font-family="var(--mono)" font-size="11" fill="#2C7A7A">Local / free</text>`;
+  html+=`<circle cx="${W-120}" cy="58" r="7" fill="#C84B31" opacity="0.7"/>`;
+  html+=`<text x="${W-108}" y="63" font-family="var(--mono)" font-size="11" fill="#C84B31">API / paid</text>`;
+  svg.innerHTML=html;
+}
+renderScatter();
+
+// ── COST BAR CHART ─────────────────────────────────────────────────
+function renderCostBars() {
+  const models=[
+    {name:'MiniLM (local)',cost:0,  col:'#2C7A7A', note:'$0 + ~2h compute'},
+    {name:'OAI small',    cost:1.0, col:'#C84B31', note:'$1.00'},
+    {name:'Cohere v3',    cost:5.0, col:'#B8862F', note:'$5.00'},
+    {name:'OAI large',    cost:6.5, col:'#C84B31', note:'$6.50'},
+    {name:'Voyage AI',    cost:6.0, col:'#6B4FA8', note:'$6.00'},
+  ];
+  const svg=document.getElementById('cost-svg');
+  const W=700,H=200,pad={l:130,r:120,t:20,b:20};
+  const maxC=7;
+  const bh=24,gap=10;
+  let html=`<rect width="${W}" height="${H}" fill="transparent"/>`;
+  models.forEach((m,i)=>{
+    const y=pad.t+i*(bh+gap);
+    const bw=Math.max((m.cost/maxC)*(W-pad.l-pad.r),4);
+    html+=`<text x="${pad.l-8}" y="${y+bh/2+4}" text-anchor="end" font-family="var(--mono)" font-size="12" fill="#5C5852">${m.name}</text>`;
+    html+=`<rect x="${pad.l}" y="${y}" width="${bw}" height="${bh}" fill="${m.col}" rx="3" opacity="0.8"/>`;
+    html+=`<text x="${pad.l+bw+8}" y="${y+bh/2+4}" font-family="var(--mono)" font-size="12" fill="${m.col}">${m.note}</text>`;
+  });
+  svg.innerHTML=html;
+}
+renderCostBars();
+
+// ── PIPELINE SVG ──────────────────────────────────────────────────
+function renderPipeline() {
+  const svg=document.getElementById('pipeline-svg');
+  const W=700,H=280;
+  let html=`<rect width="${W}" height="${H}" fill="transparent"/>`;
+  // Two lanes
+  const lanes=[
+    {label:'INDEXING (offline, once)',y:50, color:'#2C7A7A',steps:['Raw docs','Chunk','Embed model','Vectors','Vector DB']},
+    {label:'QUERY (online, per request)',y:170,color:'#C84B31',steps:['User query','Embed model','Query vector','ANN search','Top-k chunks→LLM']},
+  ];
+  lanes.forEach(lane=>{
+    html+=`<text x="12" y="${lane.y-8}" font-family="var(--mono)" font-size="10" fill="${lane.color}" text-transform="uppercase">${lane.label}</text>`;
+    const boxW=108,boxH=44,gap=18,total=lane.steps.length;
+    const totalW=total*boxW+(total-1)*gap;
+    const startX=(W-totalW)/2;
+    lane.steps.forEach((s,i)=>{
+      const x=startX+i*(boxW+gap),y=lane.y;
+      html+=`<rect x="${x}" y="${y}" width="${boxW}" height="${boxH}" rx="6" fill="${lane.color}" opacity="0.12" stroke="${lane.color}" stroke-width="1" stroke-opacity="0.4"/>`;
+      html+=`<text x="${x+boxW/2}" y="${y+boxH/2+4}" text-anchor="middle" font-family="var(--sans)" font-size="12" fill="${lane.color}">${s}</text>`;
+      if(i<total-1){
+        const ax=x+boxW+2,ay=y+boxH/2;
+        html+=`<line x1="${ax}" y1="${ay}" x2="${ax+gap-4}" y2="${ay}" stroke="${lane.color}" stroke-width="1.5" opacity="0.5"/>`;
+        html+=`<polygon points="${ax+gap-4},${ay-4} ${ax+gap+2},${ay} ${ax+gap-4},${ay+4}" fill="${lane.color}" opacity="0.6"/>`;
+      }
+    });
+  });
+  // shared model callout
+  html+=`<rect x="260" y="122" width="184" height="28" rx="5" fill="var(--gold-soft)" stroke="var(--gold)" stroke-width="1"/>`;
+  html+=`<text x="352" y="140" text-anchor="middle" font-family="var(--mono)" font-size="11" fill="#B8862F">⚠ Same model required</text>`;
+  // connecting lines
+  html+=`<line x1="342" y1="94" x2="342" y2="122" stroke="#B8862F" stroke-width="1" stroke-dasharray="3 3"/>`;
+  html+=`<line x1="342" y1="150" x2="342" y2="170" stroke="#B8862F" stroke-width="1" stroke-dasharray="3 3"/>`;
+  svg.innerHTML=html;
+}
+renderPipeline();
+
+// ── SIMILARITY SANDBOX ─────────────────────────────────────────────
+const PRESETS=[
+  ['The cat sat on the mat.','A feline rested on a rug.'],
+  ['Python is a programming language.','I love coding in Python.'],
+  ['Machine learning requires data.','The sky is blue today.'],
+  ['Neural networks learn features.','Deep learning trains on GPUs.'],
+  ['I love pizza.','She hates cold weather.'],
+];
+function bagOfWords(text) {
+  const stop=new Set(['a','an','the','is','are','was','were','in','on','at','to','of','and','or','for','it','its','this','that','i','we','you','he','she','they','be','been','have','has','do','does']);
+  const words=text.toLowerCase().replace(/[^a-z\s]/g,'').split(/\s+/).filter(w=>w&&!stop.has(w));
+  const freq={};
+  words.forEach(w=>freq[w]=(freq[w]||0)+1);
+  return freq;
+}
+function tfidfVec(freq, idfMap) {
+  const v={};
+  Object.entries(freq).forEach(([w,tf])=>{ v[w]=tf*(idfMap[w]||1); });
+  return v;
+}
+function cosineSparse(a, b) {
+  const keys=new Set([...Object.keys(a),...Object.keys(b)]);
+  let dot=0,na=0,nb=0;
+  keys.forEach(k=>{ dot+=(a[k]||0)*(b[k]||0); na+=(a[k]||0)**2; nb+=(b[k]||0)**2; });
+  return na&&nb?dot/(Math.sqrt(na)*Math.sqrt(nb)):0;
+}
+function computeSimilarity() {
+  const ta=document.getElementById('sim-a').value.trim();
+  const tb=document.getElementById('sim-b').value.trim();
+  if(!ta||!tb) return;
+  const fa=bagOfWords(ta), fb=bagOfWords(tb);
+  const sim=cosineSparse(fa,fb);
+  const pct=Math.round(sim*100);
+  const col=pct>60?'#2C7A7A':pct>30?'#B8862F':'#C84B31';
+  const label=pct>60?'High similarity':pct>30?'Moderate similarity':'Low similarity';
+  const shared=Object.keys(fa).filter(w=>fb[w]);
+  document.getElementById('sim-result').innerHTML=`
+    <div style="margin-bottom:10px;display:flex;align-items:center;gap:14px;">
+      <div style="flex:1;background:var(--bg-subtle);border-radius:6px;height:16px;overflow:hidden;">
+        <div style="height:100%;width:${pct}%;background:${col};border-radius:6px;transition:width .3s;"></div>
+      </div>
+      <span style="font-family:var(--mono);font-size:18px;font-weight:500;color:${col};">${pct}%</span>
+      <span style="font-family:var(--sans);font-size:13px;color:${col};">${label}</span>
+    </div>
+    <div style="font-size:12px;color:var(--ink-muted);font-family:var(--mono);">
+      Shared non-stop words: ${shared.length>0?shared.map(w=>`<span style="background:var(--teal-soft);color:var(--teal);padding:1px 6px;border-radius:3px;margin-right:4px;">${w}</span>`).join(''):'none'}
+    </div>
+    <div style="font-size:11px;color:var(--ink-soft);margin-top:8px;font-style:italic;font-family:var(--serif);">Note: this uses bag-of-words cosine, not a neural model. "cat" and "feline" won't match here — that's exactly why dense embeddings exist.</div>`;
+}
+// presets
+const presetEl=document.getElementById('sim-presets');
+PRESETS.forEach(([a,b])=>{
+  const btn=document.createElement('button');
+  btn.textContent=a.substring(0,22)+'…';
+  btn.title=`A: ${a} | B: ${b}`;
+  btn.onclick=()=>{ document.getElementById('sim-a').value=a; document.getElementById('sim-b').value=b; computeSimilarity(); };
+  presetEl.appendChild(btn);
+});
+computeSimilarity();
+
+// ── TABS ────────────────────────────────────────────────────────────
+function switchTab(btn, id) {
+  btn.closest('.panel').querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));
+  btn.closest('.panel').querySelectorAll('.tab-content').forEach(t=>t.classList.remove('active'));
+  btn.classList.add('active');
+  document.getElementById(id).classList.add('active');
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>07 · Evaluation — RAG Learning Lab</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;1,9..144,400;1,9..144,500&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<nav class="topnav">
+  <div class="topnav-inner">
+    <a href="index.html" class="brand">rag<span class="brand-dot">.</span>lab</a>
+    <div class="nav-links">
+      <a href="index.html" class="nav-link">Overview</a>
+      <a href="01-indexing.html" class="nav-link">Indexing</a>
+      <a href="02-chunking.html" class="nav-link">Chunking</a>
+      <a href="03-embedding.html" class="nav-link">Embedding</a>
+      <a href="04-vector-databases.html" class="nav-link">Vector DBs</a>
+      <a href="05-querying.html" class="nav-link">Querying</a>
+      <a href="06-advanced-rag.html" class="nav-link">Advanced</a>
+      <a href="07-evaluation.html" class="nav-link active">Evaluation</a>
+    </div>
+  </div>
+</nav>
+
+<div class="container-narrow">
+  <div class="section-eyebrow">The final stage</div>
+  <h1>RAG <span class="italic">evaluation</span></h1>
+  <p class="hero-lead" style="font-size:18px;margin-top:8px;">You can't improve what you can't measure. Most RAG projects fail not because the retrieval is terrible, but because the team has no idea whether it's improving or getting worse. This page fixes that.</p>
+
+  <div class="toc">
+    <div class="toc-title">In this section</div>
+    <ul>
+      <li><a href="#retrieval">Retrieval metrics — did we find the right chunks?</a></li>
+      <li><a href="#generation">Generation metrics — is the answer good?</a></li>
+      <li><a href="#ragas">RAGAS — the standard evaluation framework</a></li>
+      <li><a href="#simulator">Metric simulator — see how scores behave</a></li>
+      <li><a href="#llmjudge">LLM-as-judge</a></li>
+      <li><a href="#failures">Common failure modes</a></li>
+      <li><a href="#buildeval">Building your eval set</a></li>
+    </ul>
+  </div>
+
+  <h2 id="retrieval">Retrieval metrics</h2>
+  <p>Before evaluating the LLM's answer, evaluate whether the retrieval found the right chunks. These metrics don't require an LLM — just a labeled test set.</p>
+
+  <h3>Recall@k</h3>
+  <p>Of all the chunks that <em>should</em> appear in the top-k results, how many actually did? This is the most important retrieval metric. If recall is low, no LLM magic will save you — it simply didn't find the relevant content.</p>
+  <pre>Recall@5 = (relevant chunks found in top-5) / (total relevant chunks)</pre>
+
+  <h3>Precision@k</h3>
+  <p>Of the k chunks returned, what fraction are actually relevant? High recall but low precision means you retrieved the right chunks but buried them in noise.</p>
+  <pre>Precision@5 = (relevant chunks in top-5) / 5</pre>
+
+  <h3>MRR — Mean Reciprocal Rank</h3>
+  <p>Measures where the first relevant result appears. If the first relevant chunk is at rank 1 → score 1.0. At rank 2 → 0.5. At rank 5 → 0.2. Sensitive to how <em>early</em> relevant results appear.</p>
+  <pre>MRR = mean(1 / rank_of_first_relevant) across all queries</pre>
+
+  <h3>nDCG — Normalized Discounted Cumulative Gain</h3>
+  <p>A more nuanced metric that rewards relevant results appearing early and penalizes relevant results appearing late. Used in RAGAS and most serious benchmarks.</p>
+
+  <h2 id="generation">Generation metrics</h2>
+  <p>Once the LLM has the context and answers, evaluate the answer quality.</p>
+
+  <h3>Faithfulness</h3>
+  <p>Does the answer contain only information that was in the retrieved context? Low faithfulness = hallucination. An LLM answer that makes up facts not in the context is unfaithful, even if it's technically correct.</p>
+
+  <h3>Answer relevancy</h3>
+  <p>Does the answer actually address the question? A faithful answer that's off-topic is still bad.</p>
+
+  <h3>Context precision</h3>
+  <p>Of the chunks retrieved, how many were actually needed to answer? Low context precision means you're retrieving irrelevant chunks — which dilutes the signal and wastes context window.</p>
+
+  <h3>Context recall</h3>
+  <p>Do the retrieved chunks contain all the information needed to answer fully? Low context recall means the answer will be incomplete.</p>
+
+  <h2 id="ragas">RAGAS</h2>
+  <p>The standard open-source framework for RAG evaluation. Computes faithfulness, answer relevancy, context precision, and context recall automatically using an LLM as judge (usually GPT-4 or Claude).</p>
+
+  <pre><span class="hl-key">from</span> datasets <span class="hl-key">import</span> Dataset
+<span class="hl-key">from</span> ragas <span class="hl-key">import</span> evaluate
+<span class="hl-key">from</span> ragas.metrics <span class="hl-key">import</span> faithfulness, answer_relevancy, context_precision, context_recall
+
+data = {
+    <span class="hl-str">"question"</span>: [<span class="hl-str">"What is RAG?"</span>],
+    <span class="hl-str">"answer"</span>: [<span class="hl-str">"RAG combines search with generation..."</span>],
+    <span class="hl-str">"contexts"</span>: [[<span class="hl-str">"RAG stands for Retrieval..."</span>, <span class="hl-str">"It was introduced by..."</span>]],
+    <span class="hl-str">"ground_truth"</span>: [<span class="hl-str">"RAG is a technique that..."</span>],
+}
+result = evaluate(Dataset.from_dict(data),
+                  metrics=[faithfulness, answer_relevancy, context_precision, context_recall])
+<span class="hl-fn">print</span>(result)</pre>
+
+  <h2 id="simulator">Metric simulator</h2>
+  <p>Adjust the sliders to see how retrieval quality affects each downstream metric.</p>
+
+  <div class="panel">
+    <div class="panel-header"><div class="panel-title">Interactive RAGAS metric explorer</div></div>
+    <div class="controls">
+      <div class="control"><label>Recall@5</label>
+        <input type="range" id="s-recall" min="0" max="100" value="70" step="5">
+        <span class="val" id="sv-recall">0.70</span>
+      </div>
+      <div class="control"><label>Precision@5</label>
+        <input type="range" id="s-prec" min="0" max="100" value="60" step="5">
+        <span class="val" id="sv-prec">0.60</span>
+      </div>
+      <div class="control"><label>LLM faithfulness</label>
+        <input type="range" id="s-faith" min="0" max="100" value="80" step="5">
+        <span class="val" id="sv-faith">0.80</span>
+      </div>
+    </div>
+    <canvas id="metrics-canvas" width="600" height="220" style="width:100%;max-width:600px;display:block;margin:14px auto 0;"></canvas>
+    <div id="metrics-verdict" class="callout" style="margin-top:14px;"></div>
+  </div>
+
+  <h2 id="llmjudge">LLM-as-judge</h2>
+  <p>Use a capable LLM (Claude, GPT-4) to score answers on specific criteria. More flexible than fixed metrics — you can write custom rubrics for your domain.</p>
+
+  <pre>JUDGE_PROMPT = <span class="hl-str">"""
+Question: {question}
+Retrieved context: {context}
+Answer: {answer}
+
+Score the answer on:
+1. Faithfulness (0-1): Is every claim in the answer supported by the context?
+2. Completeness (0-1): Does the answer fully address the question?
+3. Conciseness (0-1): Is the answer appropriately concise?
+
+Return JSON: {{"faithfulness": 0.X, "completeness": 0.X, "conciseness": 0.X, "reasoning": "..."}}
+"""</span></pre>
+
+  <div class="callout callout-warn"><strong>LLM-judge bias:</strong> LLMs tend to prefer longer answers and their own generation style. Always validate a sample of LLM scores against human ratings. Never fully trust LLM-judge without calibration.</div>
+
+  <h2 id="failures">Common failure modes</h2>
+
+  <h3>1. Retrieval misses the relevant chunk</h3>
+  <p><em>Symptom:</em> Answer is vague or "I don't know" even when you know the document has the answer.<br>
+  <em>Diagnosis:</em> Low Recall@k on your eval set.<br>
+  <em>Fixes:</em> Better embedding model, hybrid search, contextual retrieval, HyDE, larger k.</p>
+
+  <h3>2. Relevant chunk retrieved but answer still wrong</h3>
+  <p><em>Symptom:</em> Retrieval looks good, but LLM ignores or misinterprets the context.<br>
+  <em>Diagnosis:</em> High recall, low faithfulness.<br>
+  <em>Fixes:</em> Better prompt instructions, temperature 0, a more capable LLM, fewer irrelevant chunks in context (higher precision).</p>
+
+  <h3>3. LLM hallucinates beyond the context</h3>
+  <p><em>Symptom:</em> Answer contains facts not in the retrieved chunks.<br>
+  <em>Diagnosis:</em> Low faithfulness score.<br>
+  <em>Fixes:</em> Explicit instruction "only use the provided context", citation requirement, smaller/focused context window.</p>
+
+  <h3>4. Chunks are too fragmented</h3>
+  <p><em>Symptom:</em> Individual chunks don't contain enough information to answer, even when the answer is in the document.<br>
+  <em>Diagnosis:</em> Low context recall despite good recall@k — chunks exist but are too small to be useful.<br>
+  <em>Fixes:</em> Larger chunks, parent-child retrieval, more overlap.</p>
+
+  <h3>5. Query-document vocabulary mismatch</h3>
+  <p><em>Symptom:</em> Fails on queries using different terminology than the documents. "automobile" doesn't find "car".<br>
+  <em>Diagnosis:</em> Works with keyword search but not semantic — wrong embedding model or missing BM25.<br>
+  <em>Fixes:</em> Add BM25 hybrid, better embedding model (try BGE or larger models), HyDE.</p>
+
+  <h3>6. Stale or conflicting documents</h3>
+  <p><em>Symptom:</em> Correct answers for old questions, wrong for updated facts.<br>
+  <em>Diagnosis:</em> Document dates show outdated chunks being retrieved.<br>
+  <em>Fixes:</em> Metadata filtering by date, document versioning, periodic re-indexing.</p>
+
+  <h2 id="buildeval">Building your eval set</h2>
+  <p>This is the most important practical advice on this entire page: <strong>build an eval set before you start optimizing.</strong> Without it you're flying blind.</p>
+
+  <h3>Minimum viable eval set</h3>
+  <ol>
+    <li><strong>20-100 questions</strong> that cover your real use cases</li>
+    <li>For each: the question, the expected answer, and the chunk(s) that should be retrieved</li>
+    <li>At least a few hard cases — questions where the answer is counter-intuitive or requires combining two sources</li>
+  </ol>
+
+  <h3>Generating questions automatically</h3>
+  <pre><span class="hl-com"># LLM-generated eval questions from your docs</span>
+prompt = <span class="hl-str">f"""
+Read this document chunk:
+{chunk}
+
+Write 3 questions that this chunk would answer well.
+Write 2 questions that look relevant but this chunk does NOT answer.
+Return as JSON.
+"""</span>
+questions = llm.generate(prompt)</pre>
+
+  <div class="callout"><strong>The two-question test.</strong> Before shipping any change to your RAG pipeline, you should be able to answer: (1) Did Recall@5 go up on my eval set? (2) Did Faithfulness stay the same or improve? If you can't answer both, you're guessing.</div>
+
+  <div class="pnnav">
+    <a href="06-advanced-rag.html"><div class="label">← Previous</div><div class="title">06 · Advanced RAG</div></a>
+    <a href="index.html" class="next"><div class="label">Back to start →</div><div class="title">Overview</div></a>
+  </div>
+</div>
+<div class="footer">rag.lab · 07 · evaluation · you're done — now build something</div>
+
+<script>
+const mc = document.getElementById('metrics-canvas');
+const mctx = mc.getContext('2d');
+const MW = 600, MH = 220;
+
+function drawMetrics() {
+  const recall = parseInt(document.getElementById('s-recall').value) / 100;
+  const prec = parseInt(document.getElementById('s-prec').value) / 100;
+  const faith = parseInt(document.getElementById('s-faith').value) / 100;
+  document.getElementById('sv-recall').textContent = recall.toFixed(2);
+  document.getElementById('sv-prec').textContent = prec.toFixed(2);
+  document.getElementById('sv-faith').textContent = faith.toFixed(2);
+
+  const ansRelev = Math.min(0.99, recall * 0.7 + prec * 0.3);
+  const ctxPrec = prec;
+  const ctxRecall = recall;
+  const faithful = faith;
+  const overall = (ansRelev + ctxPrec + ctxRecall + faithful) / 4;
+
+  const metrics = [
+    {name: 'Context\nRecall', val: ctxRecall, color: '#2C7A7A'},
+    {name: 'Context\nPrecision', val: ctxPrec, color: '#B8862F'},
+    {name: 'Answer\nRelevancy', val: ansRelev, color: '#6B4FA8'},
+    {name: 'Faithfulness', val: faithful, color: '#C84B31'},
+    {name: 'Overall', val: overall, color: '#1A1A1A'},
+  ];
+
+  const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const bg = dark ? '#161412' : '#FDFCFA';
+  const textC = dark ? '#A8A39A' : '#5C5852';
+  const textMain = dark ? '#E8E6E1' : '#1A1A1A';
+  mctx.fillStyle = bg; mctx.fillRect(0, 0, MW, MH);
+
+  const barW = 70, gap = 40, startX = 40;
+  metrics.forEach((m, i) => {
+    const x = startX + i * (barW + gap);
+    const maxH = 140;
+    const h = Math.max(2, m.val * maxH);
+    const y = 50 + (maxH - h);
+    mctx.fillStyle = m.color + (dark ? 'CC' : 'CC');
+    roundRect(mctx, x, y, barW, h, 4);
+    mctx.fillStyle = textMain;
+    mctx.font = `500 14px "Geist",sans-serif`;
+    mctx.textAlign = 'center';
+    mctx.fillText((m.val * 100).toFixed(0) + '%', x + barW / 2, y - 8);
+    mctx.fillStyle = textC;
+    mctx.font = `11px "Geist Mono",monospace`;
+    const lines = m.name.split('\n');
+    lines.forEach((l, li) => mctx.fillText(l, x + barW / 2, 210 - (lines.length - 1 - li) * 14));
+  });
+  mctx.textAlign = 'left';
+
+  let verdict = '';
+  if (overall >= 0.8) verdict = '<strong style="color:var(--green)">Good</strong> — your RAG is performing well. Focus on edge cases and eval set expansion.';
+  else if (overall >= 0.6) verdict = '<strong style="color:var(--gold)">Moderate</strong> — gaps in ' + (ctxRecall < 0.7 ? 'retrieval (low recall)' : ctxPrec < 0.7 ? 'precision (noisy context)' : 'faithfulness (hallucination)') + '. Address that first.';
+  else verdict = '<strong style="color:var(--red)">Needs work</strong> — ' + (ctxRecall < 0.5 ? 'retrieval is not finding the right chunks. Fix embedding model, chunking, or add hybrid search.' : 'faithfulness is low — the LLM is straying from the context. Improve the system prompt.');
+
+  document.getElementById('metrics-verdict').innerHTML = verdict;
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+  ctx.fill();
+}
+
+['s-recall','s-prec','s-faith'].forEach(id => document.getElementById(id).addEventListener('input', drawMetrics));
+drawMetrics();
+</script>
+</body>
+</html>
